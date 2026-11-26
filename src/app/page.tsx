@@ -265,12 +265,35 @@ export default function Home() {
   // Base IVA = VA + IGI + DTA
   const baseIvaExacta = vaMXNExacto + igiExacto + dtaExacto;
 
-  // IVA (sincronizado desde Supabase)
-  const ivaExacto = baseIvaExacta * ivaTasa;
+  // IVA dinámico: usa iva_aplicable del dictamen (ej. 0% alimentos/medicamentos) o tasa general de Supabase
+  const parsearTasaIva = (ivaStr?: string) => {
+    if (!ivaStr || !ivaStr.trim()) return ivaTasa;
+    const limpio = ivaStr.trim();
+    if (/exent|tasa\s*0|^0(\.0+)?%?$/i.test(limpio)) return 0;
+    const match = limpio.match(/(\d+(\.\d+)?)/);
+    if (match) {
+      return parseFloat(match[1]) / 100;
+    }
+    return ivaTasa;
+  };
+
+  const tasaIvaAplicada = resultado ? parsearTasaIva(resultado.iva_aplicable) : ivaTasa;
+  const etiquetaIva = resultado?.iva_aplicable?.trim()
+    ? resultado.iva_aplicable.trim()
+    : `${(tasaIvaAplicada * 100).toFixed(0)}%`;
+
+  const ivaExacto = baseIvaExacta * tasaIvaAplicada;
   const ivaPedimento = Math.round(ivaExacto);
 
   const totalExacto = igiExacto + dtaExacto + ivaExacto + prvFijo;
   const totalPedimento = igiPedimento + dtaPedimento + ivaPedimento + prvFijo;
+
+  // Normalización segura de alertas_riesgo (acepta arreglo o texto)
+  const alertasRiesgo: string[] = Array.isArray(resultado?.alertas_riesgo)
+    ? resultado.alertas_riesgo.filter((a: any) => typeof a === 'string' && a.trim() !== '')
+    : typeof resultado?.alertas_riesgo === 'string' && resultado.alertas_riesgo.trim() !== ''
+      ? [resultado.alertas_riesgo.trim()]
+      : [];
 
   // Filtro rápido para el menú de 97 capítulos
   const capitulosFiltrados = capitulos.filter((cap) => {
@@ -734,11 +757,13 @@ export default function Home() {
                 </div>
 
                 {/* Inputs de la Calculadora alineados en altura */}
-                <div className="grid grid-cols-3 gap-3 items-end">
-                  <div className="flex flex-col justify-between h-full">
-                    <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase mb-1.5 whitespace-nowrap">
-                      Valor Comercial (VC USD)
-                    </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                  <div className="flex flex-col">
+                    <div className="min-h-[24px] flex items-center mb-1.5">
+                      <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase whitespace-nowrap">
+                        Valor Comercial (VC USD)
+                      </label>
+                    </div>
                     <input
                       type="number"
                       value={valorComercial}
@@ -746,10 +771,12 @@ export default function Home() {
                       className="w-full rounded-lg bg-white border border-slate-300 px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-blue-600 outline-none"
                     />
                   </div>
-                  <div className="flex flex-col justify-between h-full">
-                    <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase mb-1.5 whitespace-nowrap">
-                      Incrementables (Art. 65 LA)
-                    </label>
+                  <div className="flex flex-col">
+                    <div className="min-h-[24px] flex items-center mb-1.5">
+                      <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase whitespace-nowrap">
+                        Incrementables (Art. 65 LA)
+                      </label>
+                    </div>
                     <input
                       type="number"
                       value={incrementables}
@@ -757,8 +784,8 @@ export default function Home() {
                       className="w-full rounded-lg bg-white border border-slate-300 px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:border-blue-600 outline-none"
                     />
                   </div>
-                  <div className="flex flex-col justify-between h-full">
-                    <div className="flex items-center justify-between gap-1 mb-1.5">
+                  <div className="flex flex-col">
+                    <div className="min-h-[24px] flex items-center justify-between gap-1 mb-1.5">
                       <label className="block text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase whitespace-nowrap">
                         Tipo de Cambio DOF (MXN)
                       </label>
@@ -832,7 +859,7 @@ export default function Home() {
                       <tr>
                         <td className="p-2.5 font-sans font-bold text-slate-900 align-middle">IVA (Impuesto al Valor Agregado)</td>
                         <td className="p-2.5 text-slate-600 align-middle whitespace-nowrap">
-                          {(ivaTasa * 100).toFixed(0)}% sobre Base (${formatEntero(baseIvaExacta)})
+                          {tasaIvaAplicada === 0 ? '0% (Tasa 0 / Exento)' : `${(tasaIvaAplicada * 100).toFixed(0)}%`} sobre Base (${formatEntero(baseIvaExacta)})
                         </td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap">$ {formatExacto(ivaExacto)}</td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap font-bold">$ {formatPedimento(ivaPedimento)}</td>
@@ -872,10 +899,24 @@ export default function Home() {
                   IMPUESTOS Y UNIDAD
                 </span>
                 <p className="text-xs text-slate-700">
-                  <strong>IGI:</strong> {resultado.arancel_igi}. <strong>IVA:</strong> {(ivaTasa * 100).toFixed(0)}%. <strong>Unidad:</strong> {resultado.unidad_medida || 'Pza'}.
+                  <strong>IGI:</strong> {resultado.arancel_igi}. <strong>IVA:</strong> {etiquetaIva}. <strong>Unidad:</strong> {resultado.unidad_medida || 'Pza'}.
                 </p>
               </div>
             </div>
+
+            {alertasRiesgo.length > 0 && (
+              <div className="print-avoid-break rounded-xl bg-amber-50 border border-amber-200 border-l-4 border-l-amber-500 p-4 space-y-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  Alertas de Riesgo y Validaciones Pendientes
+                </h3>
+                <ul className="list-disc list-inside text-xs text-amber-900/90 space-y-1">
+                  {alertasRiesgo.map((alerta, idx) => (
+                    <li key={idx}>{alerta}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-2">
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">

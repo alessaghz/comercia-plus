@@ -10,7 +10,14 @@ const supabase = createClient(
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
 
-const MODELOS = [process.env.GEMINI_MODEL || 'gemini-3.8-flash'];
+const MODELOS = Array.from(
+  new Set([
+    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+  ])
+);
+
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface FilaTigie {
@@ -358,8 +365,11 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
 1. PROHIBIDO inventar fracciones, NICOs o tasas de IGI que no aparezcan en la BASE DE DATOS OFICIAL VERIFICADA.
 2. Aplica rigor jurídico citando Reglas Generales (1 a 6), Notas de Sección/Capítulo, Notas Nacionales y Reglas Complementarias.
 3. Si faltan atributos decisivos para la fracción o el NICO (ej. composición exacta, tejido de punto vs. plano, cilindrada, voltaje, talla), establece "nivel_confianza": "Medio" o "Bajo" e indica en "alertas_riesgo" exactamente qué dato técnico falta confirmar.
-4. Sé CONCISO, EJECUTIVO Y ESCANEABLE (máximo 2 líneas por punto, estilo ficha ejecutiva de despacho aduanal).
-5. Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (sin markdown):
+4. IVA EN MÉXICO (Art. 2-A LIVA): Asigna "0%" en "iva_aplicable" únicamente cuando proceda por ley (ej. alimentos destinados a consumo humano no preparados como bebida lista para consumo —como café tostado/molido—, medicinas de patente Cap. 30, libros/periódicos/revistas Cap. 49). Para mercancía general asigna "16%".
+5. RRNAs Y PERMISOS SANITARIOS / FITOSANITARIOS: Evalúa el estado físico y proceso térmico antes de sugerir permisos. NO pidas certificado fitosanitario ni inspección SENASICA para productos procesados térmicamente o envasados herméticamente que estén exentos (ej. café tostado/molido en cápsulas, a diferencia del café verde sin tostar). Si una fracción no tiene NOMs/RRNAs precargadas en la base y existe duda, indícalo como validación condicional en VUCEM, no como requisito definitivo.
+6. CERTIFICADOS DE ORIGEN EN "documentos_carpeta": Si el arancel_igi general de la fracción elegida ya es "Exento (0%)", NO sugieras certificado de origen "para trato arancelario preferencial"; solo menciónalo si aplica específicamente para exentar DTA bajo T-MEC.
+7. Sé CONCISO, EJECUTIVO Y ESCANEABLE (máximo 2 líneas por punto, estilo ficha ejecutiva de despacho aduanal).
+8. Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (sin markdown):
 {
   "titulo_dictamen": "Nombre corto y técnico del producto dictaminado",
   "capitulo": "XX",
@@ -369,7 +379,7 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
   "nico": "XX",
   "descripcion_oficial": "Texto oficial breve de la TIGIE",
   "arancel_igi": "XX% o Exento (0%)",
-  "iva_aplicable": "16% o Exento según ley",
+  "iva_aplicable": "16% o 0%",
   "unidad_medida": "Pieza / Kilogramo / Par",
   "nivel_confianza": "Alto | Medio | Bajo",
   "identificacion": {
@@ -400,7 +410,7 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
   ],
   "documentos_carpeta": [
     "Documento específico 1 requerido para este producto",
-    "Documento específico 2 (ej. certificado NOM, prueba de origen o ficha técnica)",
+    "Documento específico 2 (ej. certificado NOM, ficha técnica o padrón sectorial)",
     "Documento específico 3 (ej. fotografías de etiquetado o empaque)"
   ],
   "alertas_riesgo": "Advertencia breve sobre tratados (T-MEC/TLCUEM), padrones, criterios SAT/ANAM o datos técnicos por confirmar."
