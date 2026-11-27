@@ -28,10 +28,12 @@ import {
   Folder,
   FolderPlus,
   Check,
-  FileSearch
+  FileSearch,
+  FileSpreadsheet
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import AuditorPedimento from '@/components/AuditorPedimento';
+import AsistenteMVE from '@/components/AsistenteMVE';
 
 interface CapituloDisponible {
   capitulo: string;
@@ -49,7 +51,7 @@ interface PerfilUsuario {
 }
 
 type ModoTratado = 'general' | 'tmec' | 'otro_tlc';
-type ModuloActivo = 'clasificador' | 'auditor';
+type ModuloActivo = 'clasificador' | 'auditor' | 'mve';
 
 export default function Home() {
   // Navegación entre módulos
@@ -881,7 +883,7 @@ export default function Home() {
       {/* CONTENIDO PRINCIPAL */}
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {/* SELECTOR DE MÓDULOS */}
-        <nav className="no-print flex items-center gap-2 rounded-2xl bg-white border border-slate-200/90 p-1.5 shadow-2xs w-full sm:w-fit">
+        <nav className="no-print flex flex-wrap items-center gap-2 rounded-2xl bg-white border border-slate-200/90 p-1.5 shadow-2xs w-full sm:w-fit">
           <button
             type="button"
             onClick={() => setModuloActivo('clasificador')}
@@ -916,6 +918,28 @@ export default function Home() {
               Pre-Glosa
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setModuloActivo('mve')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              moduloActivo === 'mve'
+                ? 'bg-[#1E3A8A] text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Asistente MVE</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wider font-extrabold ${
+                moduloActivo === 'mve'
+                  ? 'bg-emerald-400/20 text-emerald-200'
+                  : 'bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              VUCEM
+            </span>
+          </button>
         </nav>
 
         {moduloActivo === 'auditor' ? (
@@ -923,6 +947,14 @@ export default function Home() {
             accessToken={session.access_token}
             limiteAlcanzado={limiteAlcanzado}
             limiteConsultas={perfil?.limite_consultas}
+            onPerfilActualizado={(nuevoPerfil) => setPerfil(nuevoPerfil)}
+          />
+        ) : moduloActivo === 'mve' ? (
+          <AsistenteMVE
+            accessToken={session.access_token}
+            limiteAlcanzado={limiteAlcanzado}
+            limiteConsultas={perfil?.limite_consultas}
+            tipoCambioInicial={tipoCambio}
             onPerfilActualizado={(nuevoPerfil) => setPerfil(nuevoPerfil)}
           />
         ) : (
