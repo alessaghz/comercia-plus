@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileSearch,
   Upload,
@@ -14,7 +14,12 @@ import {
   Loader2,
   X,
   ClipboardCheck,
-  Receipt
+  Receipt,
+  History,
+  Search,
+  Folder,
+  FolderPlus,
+  Check
 } from 'lucide-react';
 
 interface AuditorPedimentoProps {
@@ -32,12 +37,41 @@ export default function AuditorPedimento({
 }: AuditorPedimentoProps) {
   const [archivoPedimento, setArchivoPedimento] = useState<File | null>(null);
   const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
+  const [carpetaNueva, setCarpetaNueva] = useState('');
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reporte, setReporte] = useState<any>(null);
 
+  // Estados de historial y carpetas
+  const [historial, setHistorial] = useState<any[]>([]);
+  const [busquedaHistorial, setBusquedaHistorial] = useState('');
+  const [carpetaFiltro, setCarpetaFiltro] = useState<string>('__TODAS__');
+  const [editandoCarpetaId, setEditandoCarpetaId] = useState<string | null>(null);
+  const [textoCarpetaEdit, setTextoCarpetaEdit] = useState('');
+  const [guardandoCarpeta, setGuardandoCarpeta] = useState(false);
+
   const pedimentoInputRef = useRef<HTMLInputElement>(null);
   const facturaInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (accessToken) {
+      cargarHistorial();
+    }
+  }, [accessToken]);
+
+  const cargarHistorial = async () => {
+    try {
+      const res = await fetch('/api/auditar-pedimento', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHistorial(Array.isArray(data.historial) ? data.historial : []);
+      }
+    } catch (e) {
+      console.error('Error cargando historial de auditorías:', e);
+    }
+  };
 
   const formatMXN = (val: any) => {
     const num = Number(val);
@@ -62,6 +96,9 @@ export default function AuditorPedimento({
       if (archivoFactura) {
         formData.append('factura', archivoFactura);
       }
+      if (carpetaNueva.trim()) {
+        formData.append('carpeta', carpetaNueva.trim());
+      }
 
       const res = await fetch('/api/auditar-pedimento', {
         method: 'POST',
@@ -80,10 +117,41 @@ export default function AuditorPedimento({
       if (data.perfil_actualizado) {
         onPerfilActualizado(data.perfil_actualizado);
       }
+      cargarHistorial();
     } catch (err: any) {
       setError(err.message || 'Error al analizar el documento.');
     } finally {
       setCargando(false);
+    }
+  };
+
+  const handleGuardarCarpeta = async (id: string) => {
+    setGuardandoCarpeta(true);
+    try {
+      const res = await fetch('/api/auditar-pedimento', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ id, carpeta: textoCarpetaEdit.trim() }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setHistorial((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, carpeta: data.carpeta } : item))
+        );
+        if (reporte?.id === id) {
+          setReporte((prev: any) => (prev ? { ...prev, carpeta: data.carpeta } : prev));
+        }
+        setEditandoCarpetaId(null);
+        setTextoCarpetaEdit('');
+      }
+    } catch (e) {
+      console.error('Error actualizando carpeta:', e);
+    } finally {
+      setGuardandoCarpeta(false);
     }
   };
 
@@ -97,6 +165,45 @@ export default function AuditorPedimento({
     }
     return 'bg-amber-400/20 text-amber-100 border-amber-300/40';
   };
+
+  const getBadgeEstatusClaro = (estatus?: string) => {
+    const limpio = (estatus || '').toLowerCase();
+    if (limpio.includes('aprobado')) return 'bg-emerald-100 text-emerald-800';
+    if (limpio.includes('alto') || limpio.includes('riesgo')) return 'bg-rose-100 text-rose-800';
+    return 'bg-amber-100 text-amber-800';
+  };
+
+  // Carpetas únicas y filtrado del historial
+  const carpetasDisponibles: string[] = Array.from(
+    new Set(
+      historial
+        .map((item) => (typeof item.carpeta === 'string' ? item.carpeta.trim() : ''))
+        .filter((c) => c !== '')
+    )
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+
+  const historialFiltrado = historial.filter((item) => {
+    const carpetaItem = typeof item.carpeta === 'string' ? item.carpeta.trim() : '';
+    if (carpetaFiltro === '__SIN_CARPETA__' && carpetaItem !== '') return false;
+    if (
+      carpetaFiltro !== '__TODAS__' &&
+      carpetaFiltro !== '__SIN_CARPETA__' &&
+      carpetaItem !== carpetaFiltro
+    ) {
+      return false;
+    }
+
+    const q = busquedaHistorial.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(item.numero_pedimento || '').toLowerCase().includes(q) ||
+      String(item.rfc_importador || '').toLowerCase().includes(q) ||
+      String(item.razon_social || '').toLowerCase().includes(q) ||
+      String(item.clave_pedimento || '').toLowerCase().includes(q) ||
+      String(item.archivo_pedimento || '').toLowerCase().includes(q) ||
+      carpetaItem.toLowerCase().includes(q)
+    );
+  });
 
   const hallazgos: any[] = Array.isArray(reporte?.hallazgos) ? reporte.hallazgos : [];
   const criticosCount = hallazgos.filter((h) => String(h.severidad).toLowerCase().includes('crit')).length;
@@ -235,9 +342,24 @@ export default function AuditorPedimento({
           )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <p className="text-[11px] text-slate-500">
-              * Auditoría preventiva de apoyo. Las fracciones se validan automáticamente contra tu catálogo TIGIE 2026 en Supabase.
-            </p>
+            <div className="flex items-center gap-2 flex-1 max-w-sm">
+              <Folder className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                list="carpetas-auditor-sugeridas"
+                value={carpetaNueva}
+                onChange={(e) => setCarpetaNueva(e.target.value)}
+                maxLength={60}
+                placeholder="Carpeta / Cliente / Operación (opcional)"
+                className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none"
+              />
+              <datalist id="carpetas-auditor-sugeridas">
+                {carpetasDisponibles.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+
             <button
               type="submit"
               disabled={cargando || !archivoPedimento || limiteAlcanzado}
@@ -282,6 +404,9 @@ export default function AuditorPedimento({
                 <span><strong>Pedimento:</strong> {enc.numero_pedimento || 'No visible'}</span>
                 <span><strong>Clave:</strong> {enc.clave_pedimento || '-'} ({enc.tipo_operacion || '-'})</span>
                 {enc.fecha_entrada_pago && <span><strong>Fecha:</strong> {enc.fecha_entrada_pago}</span>}
+                {reporte.carpeta && (
+                  <span className="font-sans"><strong>Carpeta:</strong> {reporte.carpeta}</span>
+                )}
               </div>
             </div>
 
@@ -594,6 +719,211 @@ export default function AuditorPedimento({
           </div>
         </section>
       )}
+
+      {/* HISTORIAL DE AUDITORÍAS CON BUSCADOR Y CARPETAS */}
+      <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-blue-600" />
+            <h2 className="text-sm font-extrabold text-slate-900">Mi Historial de Auditorías (Pre-Glosa)</h2>
+            <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+              {historialFiltrado.length}
+            </span>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={busquedaHistorial}
+              onChange={(e) => setBusquedaHistorial(e.target.value)}
+              placeholder="Buscar pedimento, RFC o carpeta..."
+              className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 pl-8 pr-8 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none"
+            />
+            {busquedaHistorial && (
+              <button
+                type="button"
+                onClick={() => setBusquedaHistorial('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* FILTRO DE CARPETAS */}
+        {historial.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCarpetaFiltro('__TODAS__')}
+              className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                carpetaFiltro === '__TODAS__'
+                  ? 'bg-blue-900 text-white border-blue-900'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Todas ({historial.length})
+            </button>
+
+            {carpetasDisponibles.map((carp) => {
+              const conteo = historial.filter((i) => (i.carpeta || '').trim() === carp).length;
+              return (
+                <button
+                  key={carp}
+                  type="button"
+                  onClick={() => setCarpetaFiltro(carp)}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    carpetaFiltro === carp
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-blue-50/70 text-blue-800 border-blue-200 hover:bg-blue-100/80'
+                  }`}
+                >
+                  <Folder className="w-3 h-3" />
+                  <span>{carp}</span>
+                  <span className="opacity-75">({conteo})</span>
+                </button>
+              );
+            })}
+
+            {carpetasDisponibles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCarpetaFiltro('__SIN_CARPETA__')}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  carpetaFiltro === '__SIN_CARPETA__'
+                    ? 'bg-slate-700 text-white border-slate-700'
+                    : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Sin carpeta
+              </button>
+            )}
+          </div>
+        )}
+
+        {historial.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Aún no tienes auditorías guardadas. Cada pedimento que audites se guardará aquí automáticamente.
+          </p>
+        ) : historialFiltrado.length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">No se encontraron auditorías con ese filtro.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {historialFiltrado.map((item) => (
+              <div
+                key={item.id}
+                onClick={() => {
+                  if (editandoCarpetaId === item.id) return;
+                  if (item.reporte_completo) {
+                    setReporte({
+                      ...item.reporte_completo,
+                      id: item.id,
+                      carpeta: item.carpeta || null,
+                    });
+                  }
+                }}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-sm font-extrabold text-blue-700">
+                      {item.numero_pedimento || 'Sin número'}
+                    </span>
+                    {item.clave_pedimento && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                        Clave: {item.clave_pedimento}
+                      </span>
+                    )}
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getBadgeEstatusClaro(item.estatus_general)}`}>
+                      {item.estatus_general || 'Revisado'}
+                    </span>
+                    {item.carpeta && editandoCarpetaId !== item.id && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                        <Folder className="w-3 h-3" />
+                        {item.carpeta}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 truncate">
+                    {item.razon_social || item.archivo_pedimento || 'Pedimento auditado'}
+                    {item.rfc_importador ? ` · ${item.rfc_importador}` : ''}
+                  </p>
+                </div>
+
+                <div
+                  className="flex items-center justify-between sm:justify-end gap-3 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {editandoCarpetaId === item.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="carpetas-auditor-sugeridas"
+                        value={textoCarpetaEdit}
+                        onChange={(e) => setTextoCarpetaEdit(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleGuardarCarpeta(item.id);
+                          if (e.key === 'Escape') setEditandoCarpetaId(null);
+                        }}
+                        maxLength={60}
+                        placeholder="Nombre de carpeta..."
+                        autoFocus
+                        className="w-36 rounded-lg bg-white border border-blue-400 px-2 py-1 text-[11px] text-slate-800 outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={guardandoCarpeta}
+                        onClick={() => handleGuardarCarpeta(item.id)}
+                        className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                        title="Guardar carpeta"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditandoCarpetaId(null)}
+                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                        title="Cancelar"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditandoCarpetaId(item.id);
+                        setTextoCarpetaEdit(item.carpeta || '');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
+                      title="Asignar o cambiar carpeta"
+                    >
+                      <FolderPlus className="w-3 h-3" />
+                      <span>{item.carpeta ? 'Mover' : 'Carpeta'}</span>
+                    </button>
+                  )}
+
+                  <div className="text-right">
+                    <div className="text-xs font-mono font-bold text-slate-800">
+                      {item.calificacion_cumplimiento ?? '-'} / 100
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {new Date(item.created_at).toLocaleDateString('es-MX', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

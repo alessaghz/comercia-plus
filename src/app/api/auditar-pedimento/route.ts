@@ -132,6 +132,55 @@ function aNumero(valor: any): number {
   return 0;
 }
 
+export async function GET(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const { data, error } = await supabase
+      .from('historial_auditorias')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) throw error;
+    return NextResponse.json({ historial: data || [] });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const id = body?.id;
+    const carpetaLimpia = typeof body?.carpeta === 'string' ? body.carpeta.trim().slice(0, 60) : '';
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID de la auditoría.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_auditorias')
+      .update({ carpeta: carpetaLimpia || null })
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, id, carpeta: carpetaLimpia || null });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message || 'No se pudo actualizar la carpeta.' }, { status: 500 });
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -157,6 +206,8 @@ export async function POST(request: Request) {
     const formData = await request.formData();
     const archivoPedimento = formData.get('pedimento') as File | null;
     const archivoFactura = formData.get('factura') as File | null;
+    const carpetaRaw = (formData.get('carpeta') as string) || '';
+    const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
 
     if (!archivoPedimento || archivoPedimento.size === 0) {
       return NextResponse.json(
@@ -424,6 +475,41 @@ REGLAS ESTRICTAS:
       ...(Array.isArray(auditoria?.hallazgos) ? auditoria.hallazgos : []),
     ];
 
+    const reporteCompleto: any = {
+      ...auditoria,
+      partidas: partidasVerificadas,
+      hallazgos: hallazgosCombinados,
+      carpeta: carpetaLimpia,
+      archivos_analizados: {
+        pedimento: archivoPedimento.name,
+        factura: archivoFactura?.name || null,
+      },
+    };
+
+    // Guardar en historial_auditorias
+    const califNum = Math.max(0, Math.min(100, Math.round(aNumero(auditoria?.calificacion_cumplimiento))));
+    const { data: insertado } = await supabase
+      .from('historial_auditorias')
+      .insert({
+        user_id: user.id,
+        carpeta: carpetaLimpia,
+        numero_pedimento: enc.numero_pedimento || 'Sin número',
+        clave_pedimento: enc.clave_pedimento || null,
+        rfc_importador: enc.rfc_importador || null,
+        razon_social: enc.razon_social || null,
+        estatus_general: auditoria?.estatus_general || 'Con Observaciones',
+        calificacion_cumplimiento: califNum,
+        archivo_pedimento: archivoPedimento.name,
+        archivo_factura: archivoFactura?.name || null,
+        reporte_completo: reporteCompleto,
+      })
+      .select('id')
+      .single();
+
+    if (insertado?.id) {
+      reporteCompleto.id = insertado.id;
+    }
+
     // Descontar 1 consulta al usuario
     const nuevasUsadas = (perfil.consultas_usadas || 0) + 1;
     await supabase
@@ -432,13 +518,7 @@ REGLAS ESTRICTAS:
       .eq('id', user.id);
 
     return NextResponse.json({
-      ...auditoria,
-      partidas: partidasVerificadas,
-      hallazgos: hallazgosCombinados,
-      archivos_analizados: {
-        pedimento: archivoPedimento.name,
-        factura: archivoFactura?.name || null,
-      },
+      ...reporteCompleto,
       perfil_actualizado: {
         ...perfil,
         consultas_usadas: nuevasUsadas,

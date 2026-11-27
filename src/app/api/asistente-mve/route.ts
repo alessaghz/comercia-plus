@@ -104,6 +104,176 @@ function aNumero(val: any): number {
   return 0;
 }
 
+function calcularResumenMVE(mve: any, tcFallback = 19.5) {
+  const montoFactura = aNumero(mve?.precio_pago?.monto_factura);
+  const inc = mve?.incrementables || {};
+  const dec = mve?.decrementables || {};
+
+  const totalIncrementables =
+    aNumero(inc.flete_internacional) +
+    aNumero(inc.seguro) +
+    aNumero(inc.embalajes_envases) +
+    aNumero(inc.carga_descarga_manejo) +
+    aNumero(inc.comisiones_corretaje) +
+    aNumero(inc.regalias_licencias) +
+    aNumero(inc.otros_incrementables);
+
+  const totalDecrementables =
+    aNumero(dec.flete_posterior_mexico) +
+    aNumero(dec.seguro_posterior_mexico) +
+    aNumero(dec.gastos_instalacion_armado) +
+    aNumero(dec.contribuciones_incluidas) +
+    aNumero(dec.otros_decrementables);
+
+  const tcFinal = aNumero(mve?.datos_generales?.tipo_cambio) || tcFallback;
+  const valorAduanaMoneda = Math.max(0, montoFactura + totalIncrementables - totalDecrementables);
+  const valorAduanaMxn = Number((valorAduanaMoneda * tcFinal).toFixed(2));
+
+  return {
+    monto_factura: montoFactura,
+    total_incrementables: totalIncrementables,
+    total_decrementables: totalDecrementables,
+    valor_aduana_moneda: valorAduanaMoneda,
+    valor_aduana_mxn: valorAduanaMxn,
+    tipo_cambio: tcFinal,
+  };
+}
+
+export async function GET(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const { data, error } = await supabase
+      .from('historial_mve')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('updated_at', { ascending: false })
+      .limit(50);
+
+    if (error) throw error;
+    return NextResponse.json({ historial: data || [] });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+// Guardar hoja manual o actualizar cambios editados (0 tokens)
+export async function PUT(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const id = body?.id || null;
+    const datosMve = body?.datos_mve;
+    const carpetaLimpia =
+      typeof body?.carpeta === 'string'
+        ? body.carpeta.trim().slice(0, 60) || null
+        : typeof datosMve?.carpeta === 'string'
+          ? datosMve.carpeta.trim().slice(0, 60) || null
+          : null;
+
+    if (!datosMve || typeof datosMve !== 'object') {
+      return NextResponse.json({ error: 'Faltan los datos de la MVE.' }, { status: 400 });
+    }
+
+    const resumen = calcularResumenMVE(datosMve);
+    const dg = datosMve.datos_generales || {};
+    const payloadLimpio = {
+      ...datosMve,
+      carpeta: carpetaLimpia,
+      resumen_calculo: {
+        monto_factura: resumen.monto_factura,
+        total_incrementables: resumen.total_incrementables,
+        total_decrementables: resumen.total_decrementables,
+        valor_aduana_moneda: resumen.valor_aduana_moneda,
+        valor_aduana_mxn: resumen.valor_aduana_mxn,
+      },
+    };
+
+    const registro = {
+      carpeta: carpetaLimpia,
+      numero_factura: String(dg.numero_factura || '').trim() || 'Sin factura',
+      proveedor_razon_social: String(dg.proveedor_razon_social || '').trim() || null,
+      importador_rfc: String(dg.importador_rfc || '').trim() || null,
+      incoterm: String(dg.incoterm || '').trim() || null,
+      moneda: String(dg.moneda || 'USD').trim() || 'USD',
+      valor_aduana_mxn: resumen.valor_aduana_mxn,
+      archivo_factura: datosMve?.archivos_analizados?.factura || null,
+      archivo_transporte: datosMve?.archivos_analizados?.transporte || null,
+      datos_mve: payloadLimpio,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (id) {
+      const { data, error } = await supabase
+        .from('historial_mve')
+        .update(registro)
+        .eq('id', id)
+        .eq('user_id', user.id)
+        .select('id')
+        .single();
+
+      if (error) throw error;
+      return NextResponse.json({ ok: true, id: data?.id || id, carpeta: carpetaLimpia });
+    }
+
+    const { data, error } = await supabase
+      .from('historial_mve')
+      .insert({
+        user_id: user.id,
+        ...registro,
+      })
+      .select('id')
+      .single();
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, id: data?.id, carpeta: carpetaLimpia });
+  } catch (error: any) {
+    return NextResponse.json(
+      { error: error.message || 'No se pudo guardar la MVE.' },
+      { status: 500 }
+    );
+  }
+}
+
+// Asignar o cambiar carpeta rápidamente
+export async function PATCH(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const id = body?.id;
+    const carpetaLimpia = typeof body?.carpeta === 'string' ? body.carpeta.trim().slice(0, 60) : '';
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID de la MVE.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_mve')
+      .update({ carpeta: carpetaLimpia || null, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, id, carpeta: carpetaLimpia || null });
+  } catch (error: any) {
+    return NextResponse.json(
+      { error: error.message || 'No se pudo actualizar la carpeta.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -130,6 +300,8 @@ export async function POST(request: Request) {
     const archivoFactura = formData.get('factura') as File | null;
     const archivoTransporte = formData.get('transporte') as File | null;
     const notasUsuario = ((formData.get('notas') as string) || '').trim();
+    const carpetaRaw = (formData.get('carpeta') as string) || '';
+    const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
     const tipoCambioUsuario = aNumero(formData.get('tipoCambio'));
 
     if (!archivoFactura || archivoFactura.size === 0) {
@@ -267,34 +439,50 @@ REGLAS ESTRICTAS:
     const mve = await llamarGeminiJSON(contenidos, systemInstruction);
 
     // =========================================================================
-    // CÁLCULO DETERMINÍSTICO EN SERVIDOR (0 TOKENS)
+    // CÁLCULO DETERMINÍSTICO EN SERVIDOR (0 TOKENS) + GUARDADO EN HISTORIAL
     // =========================================================================
-    const montoFactura = aNumero(mve?.precio_pago?.monto_factura);
-    const inc = mve?.incrementables || {};
-    const dec = mve?.decrementables || {};
-
-    const totalIncrementables =
-      aNumero(inc.flete_internacional) +
-      aNumero(inc.seguro) +
-      aNumero(inc.embalajes_envases) +
-      aNumero(inc.carga_descarga_manejo) +
-      aNumero(inc.comisiones_corretaje) +
-      aNumero(inc.regalias_licencias) +
-      aNumero(inc.otros_incrementables);
-
-    const totalDecrementables =
-      aNumero(dec.flete_posterior_mexico) +
-      aNumero(dec.seguro_posterior_mexico) +
-      aNumero(dec.gastos_instalacion_armado) +
-      aNumero(dec.contribuciones_incluidas) +
-      aNumero(dec.otros_decrementables);
-
-    const tcFinal = aNumero(mve?.datos_generales?.tipo_cambio) || tcDof;
-    const valorAduanaMoneda = Math.max(0, montoFactura + totalIncrementables - totalDecrementables);
-    const valorAduanaMxn = valorAduanaMoneda * tcFinal;
-
+    const resumen = calcularResumenMVE(mve, tcDof);
     if (mve?.datos_generales) {
-      mve.datos_generales.tipo_cambio = tcFinal;
+      mve.datos_generales.tipo_cambio = resumen.tipo_cambio;
+    }
+
+    const dg = mve?.datos_generales || {};
+    const payloadCompleto: any = {
+      ...mve,
+      carpeta: carpetaLimpia,
+      resumen_calculo: {
+        monto_factura: resumen.monto_factura,
+        total_incrementables: resumen.total_incrementables,
+        total_decrementables: resumen.total_decrementables,
+        valor_aduana_moneda: resumen.valor_aduana_moneda,
+        valor_aduana_mxn: resumen.valor_aduana_mxn,
+      },
+      archivos_analizados: {
+        factura: archivoFactura.name,
+        transporte: archivoTransporte?.name || null,
+      },
+    };
+
+    const { data: insertado } = await supabase
+      .from('historial_mve')
+      .insert({
+        user_id: user.id,
+        carpeta: carpetaLimpia,
+        numero_factura: String(dg.numero_factura || '').trim() || 'Sin factura',
+        proveedor_razon_social: String(dg.proveedor_razon_social || '').trim() || null,
+        importador_rfc: String(dg.importador_rfc || '').trim() || null,
+        incoterm: String(dg.incoterm || '').trim() || null,
+        moneda: String(dg.moneda || 'USD').trim() || 'USD',
+        valor_aduana_mxn: resumen.valor_aduana_mxn,
+        archivo_factura: archivoFactura.name,
+        archivo_transporte: archivoTransporte?.name || null,
+        datos_mve: payloadCompleto,
+      })
+      .select('id')
+      .single();
+
+    if (insertado?.id) {
+      payloadCompleto.id = insertado.id;
     }
 
     // Descontar 1 consulta al usuario
@@ -305,18 +493,7 @@ REGLAS ESTRICTAS:
       .eq('id', user.id);
 
     return NextResponse.json({
-      ...mve,
-      resumen_calculo: {
-        monto_factura: montoFactura,
-        total_incrementables: totalIncrementables,
-        total_decrementables: totalDecrementables,
-        valor_aduana_moneda: valorAduanaMoneda,
-        valor_aduana_mxn: valorAduanaMxn,
-      },
-      archivos_analizados: {
-        factura: archivoFactura.name,
-        transporte: archivoTransporte?.name || null,
-      },
+      ...payloadCompleto,
       perfil_actualizado: {
         ...perfil,
         consultas_usadas: nuevasUsadas,

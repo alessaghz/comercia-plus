@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileSpreadsheet,
   Upload,
@@ -15,7 +15,13 @@ import {
   ClipboardCheck,
   Calculator,
   Edit3,
-  ShieldCheck
+  ShieldCheck,
+  Save,
+  History,
+  Search,
+  Folder,
+  FolderPlus,
+  Check
 } from 'lucide-react';
 
 interface AsistenteMVEProps {
@@ -26,7 +32,8 @@ interface AsistenteMVEProps {
   onPerfilActualizado: (perfil: any) => void;
 }
 
-const crearPlantillaVacia = (tcInicial: number) => ({
+const crearPlantillaVacia = (tcInicial: number, carpeta?: string) => ({
+  carpeta: carpeta?.trim() || null,
   datos_generales: {
     importador_razon_social: '',
     importador_rfc: '',
@@ -113,12 +120,45 @@ export default function AsistenteMVE({
   const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
   const [archivoTransporte, setArchivoTransporte] = useState<File | null>(null);
   const [notasUsuario, setNotasUsuario] = useState('');
+  const [carpetaNueva, setCarpetaNueva] = useState('');
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mve, setMve] = useState<any>(null);
 
+  // Guardado manual / edición (0 tokens)
+  const [guardandoMve, setGuardandoMve] = useState(false);
+  const [mensajeGuardado, setMensajeGuardado] = useState<string | null>(null);
+
+  // Historial y carpetas
+  const [historial, setHistorial] = useState<any[]>([]);
+  const [busquedaHistorial, setBusquedaHistorial] = useState('');
+  const [carpetaFiltro, setCarpetaFiltro] = useState<string>('__TODAS__');
+  const [editandoCarpetaId, setEditandoCarpetaId] = useState<string | null>(null);
+  const [textoCarpetaEdit, setTextoCarpetaEdit] = useState('');
+  const [guardandoCarpeta, setGuardandoCarpeta] = useState(false);
+
   const facturaInputRef = useRef<HTMLInputElement>(null);
   const transporteInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (accessToken) {
+      cargarHistorial();
+    }
+  }, [accessToken]);
+
+  const cargarHistorial = async () => {
+    try {
+      const res = await fetch('/api/asistente-mve', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setHistorial(Array.isArray(data.historial) ? data.historial : []);
+      }
+    } catch (e) {
+      console.error('Error cargando historial de MVE:', e);
+    }
+  };
 
   const num = (val: any) => {
     const n = parseFloat(String(val ?? '0'));
@@ -138,6 +178,7 @@ export default function AsistenteMVE({
     setCargando(true);
     setError(null);
     setMve(null);
+    setMensajeGuardado(null);
 
     try {
       const formData = new FormData();
@@ -147,6 +188,9 @@ export default function AsistenteMVE({
       }
       if (notasUsuario.trim()) {
         formData.append('notas', notasUsuario.trim());
+      }
+      if (carpetaNueva.trim()) {
+        formData.append('carpeta', carpetaNueva.trim());
       }
       if (tipoCambioInicial) {
         formData.append('tipoCambio', tipoCambioInicial);
@@ -169,6 +213,7 @@ export default function AsistenteMVE({
       if (data.perfil_actualizado) {
         onPerfilActualizado(data.perfil_actualizado);
       }
+      cargarHistorial();
     } catch (err: any) {
       setError(err.message || 'Error al procesar los documentos.');
     } finally {
@@ -178,7 +223,74 @@ export default function AsistenteMVE({
 
   const handleAbrirManual = () => {
     setError(null);
-    setMve(crearPlantillaVacia(num(tipoCambioInicial) || 19.5));
+    setMensajeGuardado(null);
+    setMve(crearPlantillaVacia(num(tipoCambioInicial) || 19.5, carpetaNueva));
+  };
+
+  const handleGuardarEnHistorial = async () => {
+    if (!mve) return;
+    setGuardandoMve(true);
+    setMensajeGuardado(null);
+    setError(null);
+
+    try {
+      const res = await fetch('/api/asistente-mve', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          id: mve.id || null,
+          carpeta: mve.carpeta || carpetaNueva.trim() || null,
+          datos_mve: mve,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo guardar la MVE.');
+      }
+
+      setMve((prev: any) => (prev ? { ...prev, id: data.id, carpeta: data.carpeta } : prev));
+      setMensajeGuardado('Cambios guardados en tu historial');
+      cargarHistorial();
+      setTimeout(() => setMensajeGuardado(null), 3500);
+    } catch (err: any) {
+      setError(err.message || 'Error al guardar la hoja MVE.');
+    } finally {
+      setGuardandoMve(false);
+    }
+  };
+
+  const handleGuardarCarpeta = async (id: string) => {
+    setGuardandoCarpeta(true);
+    try {
+      const res = await fetch('/api/asistente-mve', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ id, carpeta: textoCarpetaEdit.trim() }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setHistorial((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, carpeta: data.carpeta } : item))
+        );
+        if (mve?.id === id) {
+          setMve((prev: any) => (prev ? { ...prev, carpeta: data.carpeta } : prev));
+        }
+        setEditandoCarpetaId(null);
+        setTextoCarpetaEdit('');
+      }
+    } catch (e) {
+      console.error('Error actualizando carpeta:', e);
+    } finally {
+      setGuardandoCarpeta(false);
+    }
   };
 
   // Helpers para editar campos en vivo sin volver a llamar a la IA
@@ -194,6 +306,37 @@ export default function AsistenteMVE({
       };
     });
   };
+
+  // Carpetas únicas y filtrado del historial
+  const carpetasDisponibles: string[] = Array.from(
+    new Set(
+      historial
+        .map((item) => (typeof item.carpeta === 'string' ? item.carpeta.trim() : ''))
+        .filter((c) => c !== '')
+    )
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+
+  const historialFiltrado = historial.filter((item) => {
+    const carpetaItem = typeof item.carpeta === 'string' ? item.carpeta.trim() : '';
+    if (carpetaFiltro === '__SIN_CARPETA__' && carpetaItem !== '') return false;
+    if (
+      carpetaFiltro !== '__TODAS__' &&
+      carpetaFiltro !== '__SIN_CARPETA__' &&
+      carpetaItem !== carpetaFiltro
+    ) {
+      return false;
+    }
+
+    const q = busquedaHistorial.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(item.numero_factura || '').toLowerCase().includes(q) ||
+      String(item.proveedor_razon_social || '').toLowerCase().includes(q) ||
+      String(item.importador_rfc || '').toLowerCase().includes(q) ||
+      String(item.incoterm || '').toLowerCase().includes(q) ||
+      carpetaItem.toLowerCase().includes(q)
+    );
+  });
 
   // Cálculos en tiempo real basados en el estado editable
   const dg = mve?.datos_generales || {};
@@ -370,9 +513,24 @@ export default function AsistenteMVE({
           )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <p className="text-[11px] text-slate-500">
-              * Genera la hoja de trabajo pre-llenada para capturar en VUCEM sin riesgo de errores aritméticos.
-            </p>
+            <div className="flex items-center gap-2 flex-1 max-w-sm">
+              <Folder className="w-4 h-4 text-slate-400 shrink-0" />
+              <input
+                type="text"
+                list="carpetas-mve-sugeridas"
+                value={carpetaNueva}
+                onChange={(e) => setCarpetaNueva(e.target.value)}
+                maxLength={60}
+                placeholder="Carpeta / Cliente / Operación (opcional)"
+                className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none"
+              />
+              <datalist id="carpetas-mve-sugeridas">
+                {carpetasDisponibles.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+
             <button
               type="submit"
               disabled={cargando || !archivoFactura || limiteAlcanzado}
@@ -417,6 +575,9 @@ export default function AsistenteMVE({
                 <span><strong>Factura:</strong> {dg.numero_factura || 'Por capturar'}</span>
                 <span><strong>Incoterm:</strong> {dg.incoterm || '-'}</span>
                 <span><strong>Moneda:</strong> {moneda}</span>
+                {mve.carpeta && (
+                  <span className="font-sans"><strong>Carpeta:</strong> {mve.carpeta}</span>
+                )}
               </div>
             </div>
             <div className="sm:text-right shrink-0">
@@ -432,12 +593,42 @@ export default function AsistenteMVE({
             </div>
           </div>
 
-          <p className="no-print text-[11px] text-blue-800 bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2 flex items-center gap-2">
-            <Edit3 className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              <strong>Modo editable activo:</strong> Puedes corregir cualquier dato o importe directamente en las casillas; el Valor en Aduana se recalcula al instante sin gastar tokens.
-            </span>
-          </p>
+          {/* BARRA DE EDICIÓN Y GUARDADO EN HISTORIAL (0 TOKENS) */}
+          <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50 border border-blue-200 rounded-xl px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-[11px] text-blue-900">
+              <Edit3 className="w-3.5 h-3.5 shrink-0 text-blue-700" />
+              <span>
+                <strong>Modo editable activo:</strong> Corrige cualquier casilla y guarda en tu historial con <strong>0 tokens</strong>.
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {mensajeGuardado && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-lg">
+                  <Check className="w-3.5 h-3.5" />
+                  {mensajeGuardado}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={guardandoMve}
+                onClick={handleGuardarEnHistorial}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors shadow-xs cursor-pointer whitespace-nowrap"
+              >
+                {guardandoMve ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Guardando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{mve.id ? 'Guardar cambios' : 'Guardar en historial'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
 
           {/* BLOQUE 1: DATOS GENERALES Y OPERACIÓN */}
           <div className="print-avoid-break rounded-xl border border-slate-200 p-4 space-y-3">
@@ -829,7 +1020,16 @@ export default function AsistenteMVE({
             </div>
           )}
 
-          <div className="no-print flex justify-end pt-2">
+          <div className="no-print flex flex-wrap items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              disabled={guardandoMve}
+              onClick={handleGuardarEnHistorial}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>{mve.id ? 'Guardar cambios (0 tokens)' : 'Guardar en historial (0 tokens)'}</span>
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -841,6 +1041,209 @@ export default function AsistenteMVE({
           </div>
         </section>
       )}
+
+      {/* HISTORIAL DE MVE CON BUSCADOR Y CARPETAS */}
+      <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-emerald-600" />
+            <h2 className="text-sm font-extrabold text-slate-900">Mi Historial de MVE (VUCEM)</h2>
+            <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+              {historialFiltrado.length}
+            </span>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={busquedaHistorial}
+              onChange={(e) => setBusquedaHistorial(e.target.value)}
+              placeholder="Buscar factura, proveedor, RFC o carpeta..."
+              className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 pl-8 pr-8 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none"
+            />
+            {busquedaHistorial && (
+              <button
+                type="button"
+                onClick={() => setBusquedaHistorial('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* FILTRO DE CARPETAS */}
+        {historial.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCarpetaFiltro('__TODAS__')}
+              className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                carpetaFiltro === '__TODAS__'
+                  ? 'bg-blue-900 text-white border-blue-900'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Todas ({historial.length})
+            </button>
+
+            {carpetasDisponibles.map((carp) => {
+              const conteo = historial.filter((i) => (i.carpeta || '').trim() === carp).length;
+              return (
+                <button
+                  key={carp}
+                  type="button"
+                  onClick={() => setCarpetaFiltro(carp)}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    carpetaFiltro === carp
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-blue-50/70 text-blue-800 border-blue-200 hover:bg-blue-100/80'
+                  }`}
+                >
+                  <Folder className="w-3 h-3" />
+                  <span>{carp}</span>
+                  <span className="opacity-75">({conteo})</span>
+                </button>
+              );
+            })}
+
+            {carpetasDisponibles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCarpetaFiltro('__SIN_CARPETA__')}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  carpetaFiltro === '__SIN_CARPETA__'
+                    ? 'bg-slate-700 text-white border-slate-700'
+                    : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Sin carpeta
+              </button>
+            )}
+          </div>
+        )}
+
+        {historial.length === 0 ? (
+          <p className="text-xs text-slate-500">
+            Aún no tienes hojas MVE guardadas. Puedes pre-llenar con factura o crear una manual y guardarla aquí con 0 tokens.
+          </p>
+        ) : historialFiltrado.length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">No se encontraron registros MVE con ese filtro.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {historialFiltrado.map((item) => (
+              <div
+                key={item.id}
+                onClick={() => {
+                  if (editandoCarpetaId === item.id) return;
+                  if (item.datos_mve) {
+                    setMve({
+                      ...item.datos_mve,
+                      id: item.id,
+                      carpeta: item.carpeta || null,
+                    });
+                    setMensajeGuardado(null);
+                  }
+                }}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
+              >
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono text-sm font-extrabold text-emerald-700">
+                      {item.numero_factura || 'Sin factura'}
+                    </span>
+                    {item.incoterm && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                        {item.incoterm} · {item.moneda || 'USD'}
+                      </span>
+                    )}
+                    {item.carpeta && editandoCarpetaId !== item.id && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                        <Folder className="w-3 h-3" />
+                        {item.carpeta}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-600 truncate">
+                    {item.proveedor_razon_social || item.archivo_factura || 'Hoja MVE guardada'}
+                    {item.importador_rfc ? ` · ${item.importador_rfc}` : ''}
+                  </p>
+                </div>
+
+                <div
+                  className="flex items-center justify-between sm:justify-end gap-3 shrink-0"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {editandoCarpetaId === item.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        list="carpetas-mve-sugeridas"
+                        value={textoCarpetaEdit}
+                        onChange={(e) => setTextoCarpetaEdit(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleGuardarCarpeta(item.id);
+                          if (e.key === 'Escape') setEditandoCarpetaId(null);
+                        }}
+                        maxLength={60}
+                        placeholder="Nombre de carpeta..."
+                        autoFocus
+                        className="w-36 rounded-lg bg-white border border-blue-400 px-2 py-1 text-[11px] text-slate-800 outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={guardandoCarpeta}
+                        onClick={() => handleGuardarCarpeta(item.id)}
+                        className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                        title="Guardar carpeta"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditandoCarpetaId(null)}
+                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                        title="Cancelar"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditandoCarpetaId(item.id);
+                        setTextoCarpetaEdit(item.carpeta || '');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
+                      title="Asignar o cambiar carpeta"
+                    >
+                      <FolderPlus className="w-3 h-3" />
+                      <span>{item.carpeta ? 'Mover' : 'Carpeta'}</span>
+                    </button>
+                  )}
+
+                  <div className="text-right">
+                    <div className="text-xs font-mono font-bold text-slate-800">
+                      ${formatMoney(Number(item.valor_aduana_mxn || 0))} MXN
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {new Date(item.updated_at || item.created_at).toLocaleDateString('es-MX', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
