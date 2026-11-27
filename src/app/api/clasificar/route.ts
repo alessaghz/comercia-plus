@@ -41,6 +41,47 @@ interface FilaTigie {
   }>;
 }
 
+interface PerfilUsuario {
+  id: string;
+  email: string | null;
+  plan: string;
+  limite_consultas: number;
+  consultas_usadas: number;
+}
+
+async function obtenerUsuarioAutenticado(request: Request) {
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) return null;
+
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) return null;
+  return data.user;
+}
+
+async function obtenerOCrearPerfil(userId: string, email?: string | null): Promise<PerfilUsuario> {
+  const { data: existente } = await supabase
+    .from('perfiles_usuario')
+    .select('id, email, plan, limite_consultas, consultas_usadas')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (existente) {
+    return existente as PerfilUsuario;
+  }
+
+  const nuevoPerfil = {
+    id: userId,
+    email: email || null,
+    plan: 'free',
+    limite_consultas: 10,
+    consultas_usadas: 0,
+  };
+
+  await supabase.from('perfiles_usuario').insert(nuevoPerfil);
+  return nuevoPerfil;
+}
+
 async function llamarGeminiJSON(
   contents: any[],
   systemInstruction: string,
@@ -173,16 +214,27 @@ function formatearIgiOficial(fila: FilaTigie): string {
   return `${num}%`;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const perfil = await obtenerOCrearPerfil(user.id, user.email);
+
     const { data, error } = await supabase
       .from('historial_clasificaciones')
       .select('*')
+      .eq('user_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(10);
+      .limit(20);
 
     if (error) throw error;
-    return NextResponse.json(data || []);
+    return NextResponse.json({
+      historial: data || [],
+      perfil,
+    });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
@@ -190,6 +242,26 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json(
+        { error: 'Debes iniciar sesión para realizar clasificaciones.' },
+        { status: 401 }
+      );
+    }
+
+    const perfil = await obtenerOCrearPerfil(user.id, user.email);
+    const esAdmin = perfil.plan === 'admin';
+
+    if (!esAdmin && perfil.consultas_usadas >= perfil.limite_consultas) {
+      return NextResponse.json(
+        {
+          error: `Has alcanzado tu límite de ${perfil.limite_consultas} consultas disponibles en tu plan actual. Contacta al administrador para ampliar tu cuota.`,
+        },
+        { status: 403 }
+      );
+    }
+
     const formData = await request.formData();
     const descripcionProducto = (formData.get('descripcionProducto') as string) || '';
     const archivo = formData.get('archivo') as File | null;
@@ -498,6 +570,7 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
     const { data: insertado } = await supabase
       .from('historial_clasificaciones')
       .insert({
+        user_id: user.id,
         descripcion_usuario: descripcionGuardada,
         archivo_adjunto: archivo ? archivo.name : null,
         fraccion: resultado.fraccion,
@@ -517,6 +590,18 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
     if (insertado?.id) {
       payloadCompleto.id = insertado.id;
     }
+
+    // Incrementar contador de consultas usadas del usuario
+    const nuevasUsadas = (perfil.consultas_usadas || 0) + 1;
+    await supabase
+      .from('perfiles_usuario')
+      .update({ consultas_usadas: nuevasUsadas })
+      .eq('id', user.id);
+
+    payloadCompleto.perfil_actualizado = {
+      ...perfil,
+      consultas_usadas: nuevasUsadas,
+    };
 
     return NextResponse.json(payloadCompleto);
   } catch (error: any) {

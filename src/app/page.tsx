@@ -18,7 +18,13 @@ import {
   RefreshCw,
   Plus,
   EyeOff,
-  User
+  User,
+  LogOut,
+  Lock,
+  Mail,
+  Zap,
+  Info,
+  Globe
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
@@ -29,7 +35,29 @@ interface CapituloDisponible {
   totalFracciones: number;
 }
 
+interface PerfilUsuario {
+  id: string;
+  email: string | null;
+  plan: string;
+  limite_consultas: number;
+  consultas_usadas: number;
+}
+
+type ModoTratado = 'general' | 'tmec' | 'otro_tlc';
+
 export default function Home() {
+  // Estados de autenticación y cuota de usuario
+  const [session, setSession] = useState<any>(null);
+  const [verificandoSesion, setVerificandoSesion] = useState(true);
+  const [perfil, setPerfil] = useState<PerfilUsuario | null>(null);
+  const [modoAuth, setModoAuth] = useState<'login' | 'register'>('login');
+  const [emailAuth, setEmailAuth] = useState('');
+  const [passwordAuth, setPasswordAuth] = useState('');
+  const [cargandoAuth, setCargandoAuth] = useState(false);
+  const [errorAuth, setErrorAuth] = useState<string | null>(null);
+  const [mensajeAuth, setMensajeAuth] = useState<string | null>(null);
+
+  // Estados del clasificador
   const [descripcion, setDescripcion] = useState('');
   const [archivo, setArchivo] = useState<File | null>(null);
   const [cargando, setCargando] = useState(false);
@@ -39,6 +67,7 @@ export default function Home() {
   const [fechaEmision, setFechaEmision] = useState<string>('');
   const [solicitante, setSolicitante] = useState<string>('');
   const [historial, setHistorial] = useState<any[]>([]);
+  const [mostrarInfoConfianza, setMostrarInfoConfianza] = useState<boolean>(false);
 
   const [capitulos, setCapitulos] = useState<CapituloDisponible[]>([]);
   const [capituloActivo, setCapituloActivo] = useState<CapituloDisponible | null>(null);
@@ -48,10 +77,13 @@ export default function Home() {
   // Control opcional para el Simulador Financiero de Importación
   const [mostrarSimulador, setMostrarSimulador] = useState<boolean>(false);
 
-  // Estados para la Calculadora de Land Cost
+  // Estados para la Calculadora de Land Cost y Tratados
   const [valorComercial, setValorComercial] = useState<string>('9000');
   const [incrementables, setIncrementables] = useState<string>('1840');
   const [tipoCambio, setTipoCambio] = useState<string>('17.0147');
+  const [modoTratado, setModoTratado] = useState<ModoTratado>('general');
+  const [igiPreferencial, setIgiPreferencial] = useState<string>('0');
+  const [exentarDtaOtroTlc, setExentarDtaOtroTlc] = useState<boolean>(false);
 
   // Estado de sincronización DOF
   const [sincronizandoDof, setSincronizandoDof] = useState(false);
@@ -66,9 +98,22 @@ export default function Home() {
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    cargarHistorial();
-    cargarCapitulos();
-    cargarParametrosAduanales();
+    let activo = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!activo) return;
+      setSession(data.session ?? null);
+      setVerificandoSesion(false);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession ?? null);
+      if (!newSession) {
+        setPerfil(null);
+        setHistorial([]);
+        setResultado(null);
+      }
+    });
 
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -76,8 +121,75 @@ export default function Home() {
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+
+    return () => {
+      activo = false;
+      authListener.subscription.unsubscribe();
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
   }, []);
+
+  useEffect(() => {
+    if (session?.access_token) {
+      cargarHistorialYPerfil(session.access_token);
+      cargarCapitulos();
+      cargarParametrosAduanales();
+    }
+  }, [session?.access_token]);
+
+  const reiniciarSimuladorTratado = () => {
+    setModoTratado('general');
+    setIgiPreferencial('0');
+    setExentarDtaOtroTlc(false);
+    setMostrarSimulador(false);
+    setMostrarInfoConfianza(false);
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCargandoAuth(true);
+    setErrorAuth(null);
+    setMensajeAuth(null);
+
+    try {
+      if (modoAuth === 'login') {
+        const { error: err } = await supabase.auth.signInWithPassword({
+          email: emailAuth.trim(),
+          password: passwordAuth,
+        });
+        if (err) throw err;
+      } else {
+        const { data, error: err } = await supabase.auth.signUp({
+          email: emailAuth.trim(),
+          password: passwordAuth,
+        });
+        if (err) throw err;
+        if (!data.session) {
+          setMensajeAuth('Cuenta creada. Revisa tu correo para confirmar tu acceso.');
+        }
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Error de autenticación.';
+      if (msg.includes('Invalid login credentials')) {
+        setErrorAuth('Correo o contraseña incorrectos.');
+      } else if (msg.includes('User already registered')) {
+        setErrorAuth('Este correo ya está registrado. Cambia a "Iniciar sesión".');
+      } else if (msg.includes('Password should be at least')) {
+        setErrorAuth('La contraseña debe tener al menos 6 caracteres.');
+      } else {
+        setErrorAuth(msg);
+      }
+    } finally {
+      setCargandoAuth(false);
+    }
+  };
+
+  const handleCerrarSesion = async () => {
+    await supabase.auth.signOut();
+    setEmailAuth('');
+    setPasswordAuth('');
+    setError(null);
+  };
 
   const formatearFechaActual = () => {
     return new Date().toLocaleDateString('es-MX', {
@@ -98,12 +210,25 @@ export default function Home() {
     return `CIA-${aleatorio}`;
   };
 
-  const cargarHistorial = async () => {
+  const obtenerEstiloConfianza = (nivel?: string) => {
+    const limpio = (nivel || '').trim().toLowerCase();
+    if (limpio === 'alto') return 'text-emerald-700';
+    if (limpio === 'medio') return 'text-amber-600';
+    if (limpio === 'bajo') return 'text-rose-600';
+    return 'text-slate-900';
+  };
+
+  const cargarHistorialYPerfil = async (token?: string) => {
+    const accessToken = token || session?.access_token;
+    if (!accessToken) return;
     try {
-      const res = await fetch('/api/clasificar');
+      const res = await fetch('/api/clasificar', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
       if (res.ok) {
         const data = await res.json();
-        setHistorial(data);
+        setHistorial(Array.isArray(data.historial) ? data.historial : []);
+        if (data.perfil) setPerfil(data.perfil);
       }
     } catch (e) {
       console.error('Error cargando historial:', e);
@@ -184,6 +309,11 @@ export default function Home() {
       return;
     }
 
+    if (!session?.access_token) {
+      setError('Tu sesión expiró. Vuelve a iniciar sesión.');
+      return;
+    }
+
     setCargando(true);
     setError(null);
     setResultado(null);
@@ -197,6 +327,9 @@ export default function Home() {
 
       const res = await fetch('/api/clasificar', {
         method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
         body: formData,
       });
 
@@ -206,10 +339,13 @@ export default function Home() {
       }
 
       setResultado(data);
+      if (data.perfil_actualizado) {
+        setPerfil(data.perfil_actualizado);
+      }
       setFolioDictamen(generarFolio(data?.id ?? data?.folio));
       setFechaEmision(formatearFechaActual());
-      setMostrarSimulador(false);
-      cargarHistorial();
+      reiniciarSimuladorTratado();
+      cargarHistorialYPerfil(session.access_token);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -254,12 +390,17 @@ export default function Home() {
     return 0;
   };
 
-  const tasaIgi = resultado ? parsearTasaIgi(resultado.arancel_igi) : 0.15;
-  const igiExacto = vaMXNExacto * tasaIgi;
+  const tasaIgiGeneral = resultado ? parsearTasaIgi(resultado.arancel_igi) : 0.15;
+  const igiPrefNum = Math.max(0, Math.min(100, parseFloat(igiPreferencial) || 0));
+  const tasaIgiAplicada = modoTratado === 'general' ? tasaIgiGeneral : igiPrefNum / 100;
+
+  const igiExacto = vaMXNExacto * tasaIgiAplicada;
   const igiPedimento = Math.round(igiExacto);
 
-  // DTA según Art. 49 LFD (sincronizado desde Supabase)
-  const dtaExacto = vaMXNExacto * dtaTasa;
+  // DTA según Art. 49 LFD y exención por Tratado (T-MEC exenta DTA; otros TLC opcional)
+  const dtaExentoPorTratado =
+    modoTratado === 'tmec' || (modoTratado === 'otro_tlc' && exentarDtaOtroTlc);
+  const dtaExacto = dtaExentoPorTratado ? 0 : vaMXNExacto * dtaTasa;
   const dtaPedimento = Math.round(dtaExacto);
 
   // Base IVA = VA + IGI + DTA
@@ -288,12 +429,40 @@ export default function Home() {
   const totalExacto = igiExacto + dtaExacto + ivaExacto + prvFijo;
   const totalPedimento = igiPedimento + dtaPedimento + ivaPedimento + prvFijo;
 
+  // Comparativa para mostrar ahorro estimado cuando se activa T-MEC u otro TLC
+  const igiGeneralExacto = vaMXNExacto * tasaIgiGeneral;
+  const dtaGeneralExacto = vaMXNExacto * dtaTasa;
+  const ivaGeneralExacto = (vaMXNExacto + igiGeneralExacto + dtaGeneralExacto) * tasaIvaAplicada;
+  const totalGeneralExacto = igiGeneralExacto + dtaGeneralExacto + ivaGeneralExacto + prvFijo;
+  const ahorroTratadoExacto = Math.max(0, totalGeneralExacto - totalExacto);
+
+  const etiquetaRegimenSimulador =
+    modoTratado === 'tmec'
+      ? 'T-MEC (Certificado de Origen)'
+      : modoTratado === 'otro_tlc'
+        ? 'Otro TLC (Certificado de Origen)'
+        : 'Tarifa General (Sin tratado)';
+
+  const etiquetaTasaIgiTabla =
+    modoTratado === 'general'
+      ? `${resultado?.arancel_igi || '0%'} sobre VA`
+      : igiPrefNum === 0
+        ? `Exento (0%) Preferencial ${modoTratado === 'tmec' ? 'T-MEC' : 'TLC'}`
+        : `${igiPrefNum}% Preferencial ${modoTratado === 'tmec' ? 'T-MEC' : 'TLC'}`;
+
   // Normalización segura de alertas_riesgo (acepta arreglo o texto)
   const alertasRiesgo: string[] = Array.isArray(resultado?.alertas_riesgo)
     ? resultado.alertas_riesgo.filter((a: any) => typeof a === 'string' && a.trim() !== '')
     : typeof resultado?.alertas_riesgo === 'string' && resultado.alertas_riesgo.trim() !== ''
       ? [resultado.alertas_riesgo.trim()]
       : [];
+
+  // Estado de cuota del usuario
+  const esAdmin = perfil?.plan === 'admin';
+  const consultasRestantes = perfil
+    ? Math.max(0, perfil.limite_consultas - perfil.consultas_usadas)
+    : null;
+  const limiteAlcanzado = Boolean(perfil && !esAdmin && consultasRestantes === 0);
 
   // Filtro rápido para el menú de 97 capítulos
   const capitulosFiltrados = capitulos.filter((cap) => {
@@ -311,6 +480,144 @@ export default function Home() {
   );
   const ejemplosVisibles =
     capitulosEjemplos.length > 0 ? capitulosEjemplos : capitulos.slice(0, 4);
+
+  // PANTALLA DE CARGA INICIAL
+  if (verificandoSesion) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center gap-3 text-slate-600">
+        <Loader2 className="w-7 h-7 animate-spin text-blue-700" />
+        <p className="text-xs font-semibold">Cargando ComercIA+...</p>
+      </div>
+    );
+  }
+
+  // PANTALLA DE ACCESO (LOGIN / REGISTRO)
+  if (!session) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center px-4 py-10 font-sans text-slate-900">
+        <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 shadow-lg p-7 sm:p-8 space-y-6">
+          <div className="flex flex-col items-center text-center space-y-2">
+            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-[#0F172A] to-[#1E3A8A] border border-blue-900/20 shadow-sm">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="9" stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="3 3"/>
+                <path d="M12 6.5L17 15.5H7L12 6.5Z" stroke="#60A5FA" strokeWidth="1.75" strokeLinejoin="round"/>
+                <circle cx="12" cy="6.5" r="2" fill="#38BDF8"/>
+                <circle cx="17" cy="15.5" r="2" fill="#2563EB"/>
+                <circle cx="7" cy="15.5" r="2" fill="#93C5FD"/>
+              </svg>
+            </div>
+            <div className="flex items-center gap-0.5 text-2xl font-extrabold tracking-tight text-slate-900">
+              Comerc<span className="text-blue-600">IA</span>
+              <span className="text-cyan-500 font-black">+</span>
+            </div>
+            <p className="text-xs text-slate-500">
+              Inteligencia Aduanera, Clasificación LIGIE 2026 & Land Cost
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setModoAuth('login');
+                setErrorAuth(null);
+                setMensajeAuth(null);
+              }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                modoAuth === 'login'
+                  ? 'bg-white text-blue-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Iniciar sesión
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setModoAuth('register');
+                setErrorAuth(null);
+                setMensajeAuth(null);
+              }}
+              className={`py-2 rounded-lg transition-all cursor-pointer ${
+                modoAuth === 'register'
+                  ? 'bg-white text-blue-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Crear cuenta
+            </button>
+          </div>
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">Correo electrónico</label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={emailAuth}
+                  onChange={(e) => setEmailAuth(e.target.value)}
+                  placeholder="tu@correo.com"
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 pl-9 pr-3 py-2.5 text-sm outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700">Contraseña</label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={passwordAuth}
+                  onChange={(e) => setPasswordAuth(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 pl-9 pr-3 py-2.5 text-sm outline-none"
+                />
+              </div>
+            </div>
+
+            {errorAuth && (
+              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{errorAuth}</span>
+              </div>
+            )}
+
+            {mensajeAuth && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800">
+                {mensajeAuth}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={cargandoAuth}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#1E3A8A] hover:bg-blue-800 disabled:opacity-50 text-white text-sm font-semibold transition-colors shadow-sm cursor-pointer"
+            >
+              {cargandoAuth ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Procesando...</span>
+                </>
+              ) : (
+                <span>{modoAuth === 'login' ? 'Entrar a ComercIA+' : 'Crear cuenta gratuita'}</span>
+              )}
+            </button>
+          </form>
+
+          {modoAuth === 'register' && (
+            <p className="text-[11px] text-center text-slate-500">
+              Las cuentas nuevas incluyen <strong>10 clasificaciones gratuitas</strong> con historial privado.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 font-sans selection:bg-blue-600/15 selection:text-blue-900">
@@ -349,9 +656,9 @@ export default function Home() {
 
       {/* HEADER CORPORATIVO CLARO ESTILO SAAS EMPRESARIAL */}
       <header className="no-print sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-[#0F172A] to-[#1E3A8A] border border-blue-900/20 shadow-sm">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0F172A] to-[#1E3A8A] border border-blue-900/20 shadow-sm">
               <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="12" r="9" stroke="#38BDF8" strokeWidth="1.5" strokeDasharray="3 3"/>
                 <path d="M12 6.5L17 15.5H7L12 6.5Z" stroke="#60A5FA" strokeWidth="1.75" strokeLinejoin="round"/>
@@ -360,94 +667,130 @@ export default function Home() {
                 <circle cx="7" cy="15.5" r="2" fill="#93C5FD"/>
               </svg>
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-0.5 text-xl font-extrabold tracking-tight text-slate-900">
                 Comerc<span className="text-blue-600">IA</span>
                 <span className="text-cyan-500 font-black">+</span>
               </div>
-              <p className="text-xs font-medium text-slate-500">
+              <p className="text-xs font-medium text-slate-500 truncate">
                 Inteligencia Aduanera & Cumplimiento LIGIE
               </p>
             </div>
           </div>
 
-          <div className="relative" ref={dropdownRef}>
-            <button
-              type="button"
-              onClick={() => setMenuCapitulosAbierto(!menuCapitulosAbierto)}
-              className="flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-semibold bg-blue-50/80 hover:bg-blue-100/80 text-blue-900 border border-blue-200/80 transition-all shadow-xs cursor-pointer"
-            >
-              <span className="h-2 w-2 rounded-full bg-blue-600 animate-pulse" />
-              <span>
-                {capitulos.length > 5
-                  ? `TIGIE Completa: ${capitulos.length} Capítulos`
-                  : capitulos.length > 0
-                    ? `Capítulos Soportados: ${capitulos.map(c => `Cap. ${c.capitulo}`).join(' · ')}`
-                    : 'Cargando capítulos...'}
-              </span>
-              <ChevronDown className={`w-3.5 h-3.5 text-blue-600 transition-transform ${menuCapitulosAbierto ? 'rotate-180' : ''}`} />
-            </button>
-
-            {menuCapitulosAbierto && (
-              <div className="absolute right-0 mt-2.5 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-xl p-2 z-50">
-                <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-blue-600" />
-                    Capítulos en Base de Datos ({capitulos.length})
-                  </span>
-                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100">
-                    En vivo
-                  </span>
-                </div>
-
-                {capitulos.length > 5 && (
-                  <div className="px-2 pt-2">
-                    <input
-                      type="text"
-                      value={busquedaCapitulo}
-                      onChange={(e) => setBusquedaCapitulo(e.target.value)}
-                      placeholder="Buscar capítulo (ej. 62, café, 85, textil...)"
-                      className="w-full rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-500 outline-none"
-                    />
-                  </div>
-                )}
-
-                <div className="mt-1.5 space-y-1 max-h-80 overflow-y-auto pr-1">
-                  {capitulosFiltrados.length === 0 ? (
-                    <p className="text-xs text-slate-400 text-center py-4">
-                      Sin coincidencias para &ldquo;{busquedaCapitulo}&rdquo;
-                    </p>
-                  ) : (
-                    capitulosFiltrados.map((cap) => (
-                      <button
-                        key={cap.capitulo}
-                        type="button"
-                        onClick={() => seleccionarCapitulo(cap)}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
-                          capituloActivo?.capitulo === cap.capitulo
-                            ? 'bg-blue-50 border border-blue-200'
-                            : 'hover:bg-slate-50 border border-transparent'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                            <span className="text-blue-600 shrink-0">Cap. {cap.capitulo}</span>
-                            <span className="text-slate-300">•</span>
-                            <span className="text-slate-700">{cap.nombre}</span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            Clic para cargar ejemplo en el clasificador
-                          </p>
-                        </div>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 shrink-0">
-                          {cap.totalFracciones} frac.
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* CONTADOR DE CONSULTAS */}
+            {perfil && (
+              <div
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold border ${
+                  esAdmin
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : limiteAlcanzado
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title={session.user?.email || ''}
+              >
+                <Zap className="w-3.5 h-3.5 text-blue-600" />
+                <span>
+                  {esAdmin
+                    ? 'Admin · Ilimitado'
+                    : `${consultasRestantes} / ${perfil.limite_consultas} consultas`}
+                </span>
               </div>
             )}
+
+            {/* MENÚ DE CAPÍTULOS */}
+            <div className="relative" ref={dropdownRef}>
+              <button
+                type="button"
+                onClick={() => setMenuCapitulosAbierto(!menuCapitulosAbierto)}
+                className="flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold bg-blue-50/80 hover:bg-blue-100/80 text-blue-900 border border-blue-200/80 transition-all shadow-xs cursor-pointer"
+              >
+                <span className="h-2 w-2 rounded-full bg-blue-600 animate-pulse" />
+                <span className="hidden md:inline">
+                  {capitulos.length > 5
+                    ? `TIGIE Completa: ${capitulos.length} Capítulos`
+                    : capitulos.length > 0
+                      ? `Capítulos: ${capitulos.length}`
+                      : 'Cargando...'}
+                </span>
+                <span className="md:hidden">TIGIE ({capitulos.length || '...'})</span>
+                <ChevronDown className={`w-3.5 h-3.5 text-blue-600 transition-transform ${menuCapitulosAbierto ? 'rotate-180' : ''}`} />
+              </button>
+
+              {menuCapitulosAbierto && (
+                <div className="absolute right-0 mt-2.5 w-80 sm:w-96 rounded-2xl bg-white border border-slate-200 shadow-xl p-2 z-50">
+                  <div className="px-3 py-2 border-b border-slate-100 flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-blue-600" />
+                      Capítulos en Base de Datos ({capitulos.length})
+                    </span>
+                    <span className="text-[10px] font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100">
+                      En vivo
+                    </span>
+                  </div>
+
+                  {capitulos.length > 5 && (
+                    <div className="px-2 pt-2">
+                      <input
+                        type="text"
+                        value={busquedaCapitulo}
+                        onChange={(e) => setBusquedaCapitulo(e.target.value)}
+                        placeholder="Buscar capítulo (ej. 62, café, 85, textil...)"
+                        className="w-full rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:bg-white focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div className="mt-1.5 space-y-1 max-h-80 overflow-y-auto pr-1">
+                    {capitulosFiltrados.length === 0 ? (
+                      <p className="text-xs text-slate-400 text-center py-4">
+                        Sin coincidencias para &ldquo;{busquedaCapitulo}&rdquo;
+                      </p>
+                    ) : (
+                      capitulosFiltrados.map((cap) => (
+                        <button
+                          key={cap.capitulo}
+                          type="button"
+                          onClick={() => seleccionarCapitulo(cap)}
+                          className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                            capituloActivo?.capitulo === cap.capitulo
+                              ? 'bg-blue-50 border border-blue-200'
+                              : 'hover:bg-slate-50 border border-transparent'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                              <span className="text-blue-600 shrink-0">Cap. {cap.capitulo}</span>
+                              <span className="text-slate-300">•</span>
+                              <span className="text-slate-700">{cap.nombre}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              Clic para cargar ejemplo en el clasificador
+                            </p>
+                          </div>
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 shrink-0">
+                            {cap.totalFracciones} frac.
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* BOTÓN CERRAR SESIÓN */}
+            <button
+              type="button"
+              onClick={handleCerrarSesion}
+              title={`Cerrar sesión (${session.user?.email || ''})`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-semibold text-slate-600 hover:text-rose-700 bg-slate-100 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Salir</span>
+            </button>
           </div>
         </div>
       </header>
@@ -546,10 +889,19 @@ export default function Home() {
               )}
             </div>
 
+            {limiteAlcanzado && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  Has utilizado tus <strong>{perfil?.limite_consultas}</strong> consultas disponibles. Contacta al administrador para ampliar tu plan.
+                </span>
+              </div>
+            )}
+
             <div className="flex justify-end pt-1">
               <button
                 type="submit"
-                disabled={cargando}
+                disabled={cargando || limiteAlcanzado}
                 className="flex items-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm text-white bg-[#1E3A8A] hover:bg-blue-800 disabled:opacity-50 transition-all shadow-md shadow-blue-900/15 cursor-pointer"
               >
                 {cargando ? (
@@ -620,31 +972,81 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="print-avoid-break grid grid-cols-3 sm:grid-cols-6 gap-2 rounded-xl bg-blue-50/80 border border-blue-100 p-3 text-center">
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">Capítulo</div>
-                <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.capitulo}</div>
+            {/* BARRA RESUMEN DE CÓDIGOS Y NIVEL DE CONFIANZA */}
+            <div className="print-avoid-break space-y-2">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 rounded-xl bg-blue-50/80 border border-blue-100 p-3 text-center">
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">Capítulo</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.capitulo}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">Partida</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.partida}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">Subpartida</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.subpartida}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">NICO</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.nico}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase">Arancel (IGI)</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.arancel_igi}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-blue-700 uppercase flex items-center justify-center gap-1">
+                    <span>Confianza</span>
+                    <button
+                      type="button"
+                      onClick={() => setMostrarInfoConfianza((prev) => !prev)}
+                      className="no-print text-blue-600 hover:text-blue-900 transition-colors cursor-pointer"
+                      title="¿Qué significan los niveles de confianza?"
+                      aria-label="Explicación de niveles de confianza"
+                    >
+                      <Info className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className={`text-base font-extrabold mt-0.5 ${obtenerEstiloConfianza(resultado.nivel_confianza)}`}>
+                    {resultado.nivel_confianza}
+                  </div>
+                </div>
               </div>
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">Partida</div>
-                <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.partida}</div>
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">Subpartida</div>
-                <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.subpartida}</div>
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">NICO</div>
-                <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.nico}</div>
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">Arancel (IGI)</div>
-                <div className="text-base font-extrabold text-slate-900 mt-0.5">{resultado.arancel_igi}</div>
-              </div>
-              <div>
-                <div className="text-[10px] font-bold text-blue-700 uppercase">Confianza</div>
-                <div className="text-base font-extrabold text-emerald-700 mt-0.5">{resultado.nivel_confianza}</div>
-              </div>
+
+              {/* GUÍA DESPLEGABLE DE NIVELES DE CONFIANZA (OCULTA EN PDF) */}
+              {mostrarInfoConfianza && (
+                <div className="no-print rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-900 uppercase text-[11px] tracking-wider flex items-center gap-1.5">
+                      <Info className="w-3.5 h-3.5 text-blue-600" />
+                      Guía de Niveles de Confianza del Dictamen
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMostrarInfoConfianza(false)}
+                      className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                      title="Cerrar guía"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
+                    <div className="rounded-lg bg-white border border-emerald-200/80 p-2.5">
+                      <span className="font-extrabold text-emerald-700">● Alto:</span>{' '}
+                      La descripción o ficha técnica aporta todos los datos necesarios para encuadrar fracción y NICO exactos en la TIGIE.
+                    </div>
+                    <div className="rounded-lg bg-white border border-amber-200/80 p-2.5">
+                      <span className="font-extrabold text-amber-600">● Medio:</span>{' '}
+                      Clasificación probable, pero falta confirmar un atributo físico o técnico clave (composición, unión, voltaje, uso). Revisa las <strong>Alertas de Riesgo</strong>.
+                    </div>
+                    <div className="rounded-lg bg-white border border-rose-200/80 p-2.5">
+                      <span className="font-extrabold text-rose-600">● Bajo:</span>{' '}
+                      Información insuficiente o sin coincidencia exacta verificada; adjunta ficha técnica/foto o valida con agente aduanal antes del despacho.
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="print-avoid-break grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -717,7 +1119,7 @@ export default function Home() {
                       ¿Necesitas estimar impuestos y Land Cost?
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Activa el simulador para calcular IGI, DTA, IVA y PRV e incluirlo en el dictamen PDF.
+                      Activa el simulador para calcular IGI, DTA, IVA, PRV y escenarios con T-MEC / TLC.
                     </p>
                   </div>
                 </div>
@@ -742,7 +1144,7 @@ export default function Home() {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] font-semibold text-blue-700 bg-blue-100/80 px-2.5 py-1 rounded-full whitespace-nowrap">
-                      Art. 65 LA & LFD / LIVA
+                      {etiquetaRegimenSimulador}
                     </span>
                     <button
                       type="button"
@@ -754,6 +1156,99 @@ export default function Home() {
                       <span>Quitar del dictamen</span>
                     </button>
                   </div>
+                </div>
+
+                {/* SELECTOR DE TRATADO COMERCIAL (T-MEC / TLC) */}
+                <div className="no-print rounded-xl bg-white border border-blue-200/80 p-3.5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-blue-600" />
+                      Tratado Comercial / Certificado de Origen
+                    </span>
+                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setModoTratado('general')}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                          modoTratado === 'general'
+                            ? 'bg-white text-blue-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Tarifa General
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoTratado('tmec');
+                          setIgiPreferencial('0');
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                          modoTratado === 'tmec'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        T-MEC (Origen)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoTratado('otro_tlc');
+                          setIgiPreferencial('0');
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                          modoTratado === 'otro_tlc'
+                            ? 'bg-blue-700 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Otro TLC
+                      </button>
+                    </div>
+                  </div>
+
+                  {modoTratado !== 'general' && (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700">
+                          <span>IGI Preferencial (%):</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.5"
+                            value={igiPreferencial}
+                            onChange={(e) => setIgiPreferencial(e.target.value)}
+                            className="w-20 rounded-md bg-slate-50 border border-slate-300 px-2 py-1 text-xs font-mono font-bold text-slate-900 focus:bg-white focus:border-blue-600 outline-none"
+                          />
+                        </label>
+
+                        {modoTratado === 'tmec' ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                            DTA Exento ($0.00) por Art. 49 LFD / T-MEC
+                          </span>
+                        ) : (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={exentarDtaOtroTlc}
+                              onChange={(e) => setExentarDtaOtroTlc(e.target.checked)}
+                              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span>Exentar DTA (ej. TLCUEM, Chile, Colombia)</span>
+                          </label>
+                        )}
+                      </div>
+
+                      {ahorroTratadoExacto > 0 && (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold whitespace-nowrap">
+                          <span>Ahorro estimado:</span>
+                          <span className="font-mono">$ {formatExacto(ahorroTratadoExacto)} MXN</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Inputs de la Calculadora alineados en altura */}
@@ -846,13 +1341,17 @@ export default function Home() {
                     <tbody className="divide-y divide-slate-100 font-mono text-[11px] leading-normal">
                       <tr>
                         <td className="p-2.5 font-sans font-bold text-slate-900 align-middle">IGI (Impuesto General de Importación)</td>
-                        <td className="p-2.5 text-slate-600 align-middle whitespace-nowrap">{resultado.arancel_igi} sobre VA</td>
+                        <td className="p-2.5 text-slate-600 align-middle whitespace-nowrap">{etiquetaTasaIgiTabla}</td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap">$ {formatExacto(igiExacto)}</td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap font-bold">$ {formatPedimento(igiPedimento)}</td>
                       </tr>
                       <tr>
                         <td className="p-2.5 font-sans font-bold text-slate-900 align-middle">DTA (Derecho de Trámite Aduanero)</td>
-                        <td className="p-2.5 text-slate-600 align-middle whitespace-nowrap">8 al millar (Art. 49 LFD)</td>
+                        <td className="p-2.5 text-slate-600 align-middle whitespace-nowrap">
+                          {dtaExentoPorTratado
+                            ? `Exento por ${modoTratado === 'tmec' ? 'T-MEC' : 'TLC'} (Art. 49 LFD)`
+                            : '8 al millar (Art. 49 LFD)'}
+                        </td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap">$ {formatExacto(dtaExacto)}</td>
                         <td className="p-2.5 text-right align-middle whitespace-nowrap font-bold">$ {formatPedimento(dtaPedimento)}</td>
                       </tr>
@@ -882,6 +1381,12 @@ export default function Home() {
                     </tfoot>
                   </table>
                 </div>
+
+                {modoTratado !== 'general' && (
+                  <p className="text-[10px] text-slate-500">
+                    * Simulación sujeta a contar con certificación de origen válida y cumplimiento de regla de origen específica del tratado aplicable.
+                  </p>
+                )}
               </div>
             )}
 
@@ -944,13 +1449,16 @@ export default function Home() {
 
         {/* HISTORIAL RECIENTE */}
         <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm">
-          <div className="flex items-center gap-2 mb-4">
-            <History className="w-4 h-4 text-blue-600" />
-            <h2 className="text-sm font-extrabold text-slate-900">Historial Reciente de Clasificaciones</h2>
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-blue-600" />
+              <h2 className="text-sm font-extrabold text-slate-900">Mi Historial Reciente de Clasificaciones</h2>
+            </div>
+            <span className="text-[11px] text-slate-400">{session.user?.email}</span>
           </div>
 
           {historial.length === 0 ? (
-            <p className="text-xs text-slate-500">Aún no hay dictámenes registrados.</p>
+            <p className="text-xs text-slate-500">Aún no tienes dictámenes registrados con esta cuenta.</p>
           ) : (
             <div className="divide-y divide-slate-100">
               {historial.map((item) => (
@@ -961,7 +1469,7 @@ export default function Home() {
                       setResultado(item.noms_aplicables);
                       setFolioDictamen(generarFolio(item.id));
                       setFechaEmision(formatearFechaActual());
-                      setMostrarSimulador(false);
+                      reiniciarSimuladorTratado();
                     }
                   }}
                   className="py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
