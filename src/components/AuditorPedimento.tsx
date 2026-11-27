@@ -1,0 +1,599 @@
+'use client';
+
+import React, { useState, useRef } from 'react';
+import {
+  FileSearch,
+  Upload,
+  FileText,
+  FileCheck2,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  ShieldAlert,
+  Download,
+  Loader2,
+  X,
+  ClipboardCheck,
+  Receipt
+} from 'lucide-react';
+
+interface AuditorPedimentoProps {
+  accessToken: string;
+  limiteAlcanzado: boolean;
+  limiteConsultas?: number;
+  onPerfilActualizado: (perfil: any) => void;
+}
+
+export default function AuditorPedimento({
+  accessToken,
+  limiteAlcanzado,
+  limiteConsultas,
+  onPerfilActualizado,
+}: AuditorPedimentoProps) {
+  const [archivoPedimento, setArchivoPedimento] = useState<File | null>(null);
+  const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reporte, setReporte] = useState<any>(null);
+
+  const pedimentoInputRef = useRef<HTMLInputElement>(null);
+  const facturaInputRef = useRef<HTMLInputElement>(null);
+
+  const formatMXN = (val: any) => {
+    const num = Number(val);
+    if (Number.isNaN(num)) return '$0.00';
+    return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
+  const handleAuditar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!archivoPedimento) {
+      setError('Por favor adjunta el PDF o fotografía del pedimento para auditar.');
+      return;
+    }
+
+    setCargando(true);
+    setError(null);
+    setReporte(null);
+
+    try {
+      const formData = new FormData();
+      formData.append('pedimento', archivoPedimento);
+      if (archivoFactura) {
+        formData.append('factura', archivoFactura);
+      }
+
+      const res = await fetch('/api/auditar-pedimento', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudo completar la auditoría del pedimento.');
+      }
+
+      setReporte(data);
+      if (data.perfil_actualizado) {
+        onPerfilActualizado(data.perfil_actualizado);
+      }
+    } catch (err: any) {
+      setError(err.message || 'Error al analizar el documento.');
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  const getBadgeEstatus = (estatus?: string) => {
+    const limpio = (estatus || '').toLowerCase();
+    if (limpio.includes('aprobado')) {
+      return 'bg-emerald-500/20 text-emerald-100 border-emerald-300/40';
+    }
+    if (limpio.includes('alto') || limpio.includes('riesgo')) {
+      return 'bg-rose-500/25 text-rose-100 border-rose-300/40';
+    }
+    return 'bg-amber-400/20 text-amber-100 border-amber-300/40';
+  };
+
+  const hallazgos: any[] = Array.isArray(reporte?.hallazgos) ? reporte.hallazgos : [];
+  const criticosCount = hallazgos.filter((h) => String(h.severidad).toLowerCase().includes('crit')).length;
+  const advertenciasCount = hallazgos.filter((h) => String(h.severidad).toLowerCase().includes('adv')).length;
+  const okCount = hallazgos.filter((h) => String(h.severidad).toLowerCase() === 'ok').length;
+
+  const enc = reporte?.encabezado || {};
+  const contrib = reporte?.contribuciones_declaradas || {};
+  const incrementablesTotal =
+    (Number(enc.fletes) || 0) +
+    (Number(enc.seguros) || 0) +
+    (Number(enc.embalajes) || 0) +
+    (Number(enc.otros_incrementables) || 0);
+
+  return (
+    <div className="space-y-8">
+      {/* TARJETA DE CARGA DE DOCUMENTOS */}
+      <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-sm">
+        <div className="mb-6">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold uppercase tracking-wider mb-2">
+            <FileSearch className="w-3.5 h-3.5" />
+            Pre-Glosa Preventiva · Art. 59 & 184 LA
+          </div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+            Escáner y Auditor Preventivo de Pedimentos
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial para cruzar valores, validar fracciones contra la TIGIE 2026 y revisar tu checklist de expediente.
+          </p>
+        </div>
+
+        <form onSubmit={handleAuditar} className="space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* CAMPO 1: PEDIMENTO OBLIGATORIO */}
+            <div className="rounded-xl border-2 border-dashed border-blue-200 bg-blue-50/30 p-4 flex flex-col justify-between gap-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 rounded-lg bg-blue-100 text-blue-700">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">Pedimento Aduanal *</p>
+                    <p className="text-[11px] text-slate-500">PDF, JPG, PNG o WebP (máx. 4 MB)</p>
+                  </div>
+                </div>
+                {archivoPedimento && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchivoPedimento(null);
+                      if (pedimentoInputRef.current) pedimentoInputRef.current.value = '';
+                    }}
+                    className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
+                    title="Quitar pedimento"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={pedimentoInputRef}
+                type="file"
+                accept=".pdf,image/jpeg,image/png,image/webp"
+                onChange={(e) => setArchivoPedimento(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => pedimentoInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-800 transition-colors cursor-pointer truncate"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {archivoPedimento ? archivoPedimento.name : 'Seleccionar archivo de Pedimento'}
+                </span>
+              </button>
+            </div>
+
+            {/* CAMPO 2: FACTURA COMERCIAL OPCIONAL */}
+            <div className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 rounded-lg bg-slate-200/80 text-slate-700">
+                    <Receipt className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">Factura Comercial / COVE (Opcional)</p>
+                    <p className="text-[11px] text-slate-500">Activa el cruce automático de valor e Incoterm</p>
+                  </div>
+                </div>
+                {archivoFactura && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchivoFactura(null);
+                      if (facturaInputRef.current) facturaInputRef.current.value = '';
+                    }}
+                    className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
+                    title="Quitar factura"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={facturaInputRef}
+                type="file"
+                accept=".pdf,image/jpeg,image/png,image/webp"
+                onChange={(e) => setArchivoFactura(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => facturaInputRef.current?.click()}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 transition-colors cursor-pointer truncate"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {archivoFactura ? archivoFactura.name : 'Adjuntar Factura / COVE para cruzar'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {limiteAlcanzado && (
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Has utilizado tus <strong>{limiteConsultas}</strong> consultas disponibles. Contacta al administrador para ampliar tu plan.
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-slate-500">
+              * Auditoría preventiva de apoyo. Las fracciones se validan automáticamente contra tu catálogo TIGIE 2026 en Supabase.
+            </p>
+            <button
+              type="submit"
+              disabled={cargando || !archivoPedimento || limiteAlcanzado}
+              className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm text-white bg-[#1E3A8A] hover:bg-blue-800 disabled:opacity-50 transition-all shadow-md shadow-blue-900/15 cursor-pointer shrink-0"
+            >
+              {cargando ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Ejecutando Pre-Glosa...</span>
+                </>
+              ) : (
+                <>
+                  <FileSearch className="w-4 h-4" />
+                  <span>Auditar Pedimento</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {error && (
+          <div className="mt-5 rounded-xl bg-rose-50 border border-rose-200 p-4 text-xs text-rose-800 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+      </section>
+
+      {/* REPORTE DE AUDITORÍA PREVENTIVA */}
+      {reporte && (
+        <section className="print-sheet rounded-2xl bg-white text-slate-900 p-6 sm:p-8 shadow-md border border-slate-200 space-y-6">
+          {/* ENCABEZADO DEL REPORTE */}
+          <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+                Dictamen de Pre-Glosa y Auditoría Preventiva
+              </h2>
+              <p className="text-[11px] uppercase tracking-widest text-blue-200">
+                REVISIÓN DE CUMPLIMIENTO ADUANERO — COMERCIA+
+              </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-blue-100 font-mono">
+                <span><strong>Pedimento:</strong> {enc.numero_pedimento || 'No visible'}</span>
+                <span><strong>Clave:</strong> {enc.clave_pedimento || '-'} ({enc.tipo_operacion || '-'})</span>
+                {enc.fecha_entrada_pago && <span><strong>Fecha:</strong> {enc.fecha_entrada_pago}</span>}
+              </div>
+            </div>
+
+            <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+              <span className={`px-3 py-1 rounded-full text-xs font-bold border ${getBadgeEstatus(reporte.estatus_general)}`}>
+                {reporte.estatus_general || 'Con Observaciones'}
+              </span>
+              {reporte.calificacion_cumplimiento !== undefined && (
+                <div className="text-right">
+                  <span className="text-2xl font-extrabold font-mono">{reporte.calificacion_cumplimiento}</span>
+                  <span className="text-xs text-blue-200 font-semibold"> / 100 pts</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* RESUMEN EJECUTIVO */}
+          {reporte.resumen_ejecutivo && (
+            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-700 leading-relaxed">
+              <strong className="text-slate-900 uppercase text-[11px] tracking-wider block mb-1">
+                Resumen Ejecutivo
+              </strong>
+              {reporte.resumen_ejecutivo}
+            </div>
+          )}
+
+          {/* DATOS DEL ENCABEZADO Y VALORACIÓN */}
+          <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+              <div className="text-[10px] font-bold text-blue-700 uppercase">Importador / RFC</div>
+              <div className="text-xs font-extrabold text-slate-900 mt-1 truncate" title={enc.razon_social || ''}>
+                {enc.razon_social || 'No visible'}
+              </div>
+              <div className="text-[11px] font-mono text-slate-600">{enc.rfc_importador || '-'}</div>
+            </div>
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+              <div className="text-[10px] font-bold text-blue-700 uppercase">Incoterm & T.C.</div>
+              <div className="text-xs font-extrabold text-slate-900 mt-1">
+                {enc.incoterm || 'No visible'} · {enc.moneda_factura || 'USD'}
+              </div>
+              <div className="text-[11px] font-mono text-slate-600">TC: {enc.tipo_cambio || '-'}</div>
+            </div>
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+              <div className="text-[10px] font-bold text-blue-700 uppercase">Valor en Aduana</div>
+              <div className="text-xs font-mono font-extrabold text-slate-900 mt-1">
+                {formatMXN(enc.valor_aduana)} MXN
+              </div>
+              <div className="text-[11px] font-mono text-slate-600">
+                USD: {formatMXN(enc.valor_dolares)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+              <div className="text-[10px] font-bold text-blue-700 uppercase">Incrementables & COVE</div>
+              <div className="text-xs font-mono font-extrabold text-slate-900 mt-1">
+                {formatMXN(incrementablesTotal)}
+              </div>
+              <div className="text-[11px] font-mono text-slate-600 truncate" title={enc.cove_declarado || ''}>
+                {enc.cove_declarado || 'Sin COVE visible'}
+              </div>
+            </div>
+          </div>
+
+          {/* CONTRIBUCIONES DECLARADAS */}
+          <div className="print-avoid-break rounded-xl border border-slate-200 p-4 space-y-3">
+            <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+              Contribuciones Declaradas en Pedimento (MXN)
+            </h3>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+              {[
+                { label: 'IGI', val: contrib.igi },
+                { label: 'DTA', val: contrib.dta },
+                { label: 'IVA', val: contrib.iva },
+                { label: 'PRV', val: contrib.prv },
+                { label: 'Otros', val: contrib.otros },
+                { label: 'Total Efectivo', val: contrib.total_efectivo, destacado: true },
+              ].map((c) => (
+                <div
+                  key={c.label}
+                  className={`rounded-lg p-2.5 border ${
+                    c.destacado ? 'bg-blue-900 text-white border-blue-900' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className={`text-[10px] font-bold uppercase ${c.destacado ? 'text-blue-200' : 'text-slate-500'}`}>
+                    {c.label}
+                  </div>
+                  <div className="text-xs font-mono font-extrabold mt-0.5 whitespace-nowrap">
+                    {formatMXN(c.val)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* CRUCE CONTRA FACTURA COMERCIAL (SI SE ADJUNTÓ) */}
+          {reporte.cruce_factura?.realizado && (
+            <div className="print-avoid-break rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                  <FileCheck2 className="w-4 h-4 text-indigo-600" />
+                  Cruce Pedimento vs. Factura Comercial ({reporte.archivos_analizados?.factura})
+                </h3>
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  <span className={`px-2 py-0.5 rounded-full ${reporte.cruce_factura.coincide_valor ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    Valor: {reporte.cruce_factura.coincide_valor ? 'Coincide' : 'Revisar'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full ${reporte.cruce_factura.coincide_incoterm ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    Incoterm: {reporte.cruce_factura.coincide_incoterm ? 'Coincide' : 'Revisar'}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full ${reporte.cruce_factura.coincide_moneda ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    Moneda: {reporte.cruce_factura.coincide_moneda ? 'Coincide' : 'Revisar'}
+                  </span>
+                </div>
+              </div>
+              {Array.isArray(reporte.cruce_factura.diferencias_detectadas) &&
+              reporte.cruce_factura.diferencias_detectadas.length > 0 ? (
+                <ul className="list-disc list-inside text-xs text-indigo-950 space-y-1">
+                  {reporte.cruce_factura.diferencias_detectadas.map((dif: string, i: number) => (
+                    <li key={i}>{dif}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-emerald-800 font-medium">
+                  No se detectaron discrepancias entre los datos principales del pedimento y la factura comercial.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* HALLAZGOS DE PRE-GLOSA */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-blue-600" />
+                Hallazgos y Observaciones de Pre-Glosa
+              </h3>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                  {criticosCount} Críticos
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                  {advertenciasCount} Advertencias
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  {okCount} Correctos
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {hallazgos.map((h, idx) => {
+                const sev = String(h.severidad || '').toLowerCase();
+                const esCritico = sev.includes('crit');
+                const esOk = sev === 'ok';
+                const estilos = esCritico
+                  ? 'bg-rose-50 border-rose-200 border-l-rose-600 text-rose-950'
+                  : esOk
+                    ? 'bg-emerald-50/70 border-emerald-200 border-l-emerald-600 text-emerald-950'
+                    : 'bg-amber-50 border-amber-200 border-l-amber-500 text-amber-950';
+
+                return (
+                  <div key={idx} className={`print-avoid-break rounded-xl border border-l-4 p-3.5 space-y-1 ${estilos}`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                        {esCritico ? (
+                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        ) : esOk ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        )}
+                        <span>{h.titulo}</span>
+                      </div>
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-white/80 text-slate-700 border border-slate-200/80">
+                        {h.categoria || 'Glosa'}
+                      </span>
+                    </div>
+                    <p className="text-xs opacity-90">{h.detalle}</p>
+                    {h.fundamento && (
+                      <p className="text-[10px] font-semibold opacity-75">Fundamento: {h.fundamento}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* TABLA DE PARTIDAS VERIFICADAS CONTRA TIGIE 2026 */}
+          {Array.isArray(reporte.partidas) && reporte.partidas.length > 0 && (
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                Partidas Extraídas y Validación TIGIE 2026 (Supabase)
+              </h3>
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-900 text-white uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2.5">#</th>
+                      <th className="p-2.5">Fracción / NICO</th>
+                      <th className="p-2.5">Mercancía & Origen</th>
+                      <th className="p-2.5 text-right">Valor Aduana</th>
+                      <th className="p-2.5">IGI Ped. vs TIGIE</th>
+                      <th className="p-2.5">NOMs / Padrones (BD)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-[11px]">
+                    {reporte.partidas.map((p: any, i: number) => {
+                      const existe = p.verificacion_tigie?.existe;
+                      const noms: string[] = p.verificacion_tigie?.noms_oficiales || [];
+                      return (
+                        <tr key={i} className="hover:bg-slate-50/70">
+                          <td className="p-2.5 font-mono font-bold text-slate-500 align-top">
+                            {p.secuencia || i + 1}
+                          </td>
+                          <td className="p-2.5 align-top whitespace-nowrap">
+                            <div className="font-mono font-extrabold text-blue-800">{p.fraccion}</div>
+                            <div className="text-[10px] text-slate-500">NICO: {p.nico}</div>
+                            <span
+                              className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                existe ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {existe ? 'Vigente TIGIE' : 'No en TIGIE'}
+                            </span>
+                          </td>
+                          <td className="p-2.5 align-top max-w-xs">
+                            <p className="font-medium text-slate-800">{p.descripcion || '-'}</p>
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              Origen: <strong>{p.pais_origen || '-'}</strong> · Cant: {p.cantidad_umt || '-'} {p.umt || ''}
+                            </p>
+                          </td>
+                          <td className="p-2.5 text-right font-mono font-bold text-slate-800 align-top whitespace-nowrap">
+                            {formatMXN(p.valor_aduana)}
+                          </td>
+                          <td className="p-2.5 align-top whitespace-nowrap">
+                            <div className="text-slate-700">Ped: <strong>{p.igi_tasa_declarada || '-'}</strong></div>
+                            <div className="text-blue-800">TIGIE: <strong>{p.verificacion_tigie?.igi_oficial || '-'}</strong></div>
+                          </td>
+                          <td className="p-2.5 align-top">
+                            {noms.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {noms.map((nom, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold"
+                                  >
+                                    {nom}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">Sin NOM precargada</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* CHECKLIST DE EXPEDIENTE ELECTRÓNICO (ART. 59 LA) */}
+          {Array.isArray(reporte.checklist_expediente) && reporte.checklist_expediente.length > 0 && (
+            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                <ClipboardCheck className="w-4 h-4 text-blue-600" />
+                Checklist de Expediente Electrónico (Art. 59 Ley Aduanera)
+              </h3>
+              <div className="divide-y divide-slate-200/70">
+                {reporte.checklist_expediente.map((item: any, idx: number) => {
+                  const est = String(item.estado || '').toLowerCase();
+                  const badge = est.includes('present')
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : est.includes('falt')
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-amber-100 text-amber-800';
+                  return (
+                    <div key={idx} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <div className="font-bold text-slate-900">{item.documento}</div>
+                        <p className="text-[11px] text-slate-600">{item.nota}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.referencia_detectada && (
+                          <span className="text-[10px] font-mono text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">
+                            {item.referencia_detectada}
+                          </span>
+                        )}
+                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${badge}`}>
+                          {item.estado}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="no-print flex justify-end pt-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-cyan-400" />
+              <span>Descargar / Imprimir Reporte PDF</span>
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
