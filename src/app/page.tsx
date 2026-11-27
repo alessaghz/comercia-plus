@@ -29,11 +29,13 @@ import {
   FolderPlus,
   Check,
   FileSearch,
-  FileSpreadsheet
+  FileSpreadsheet,
+  FolderOpen
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import AuditorPedimento from '@/components/AuditorPedimento';
 import AsistenteMVE from '@/components/AsistenteMVE';
+import ExpedienteElectronico from '@/components/ExpedienteElectronico';
 
 interface CapituloDisponible {
   capitulo: string;
@@ -51,7 +53,7 @@ interface PerfilUsuario {
 }
 
 type ModoTratado = 'general' | 'tmec' | 'otro_tlc';
-type ModuloActivo = 'clasificador' | 'auditor' | 'mve';
+type ModuloActivo = 'clasificador' | 'auditor' | 'mve' | 'expediente';
 
 export default function Home() {
   // Navegación entre módulos
@@ -940,6 +942,28 @@ export default function Home() {
               VUCEM
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setModuloActivo('expediente')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              moduloActivo === 'expediente'
+                ? 'bg-[#1E3A8A] text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <FolderOpen className="w-4 h-4" />
+            <span>Expediente</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9px] uppercase tracking-wider font-extrabold ${
+                moduloActivo === 'expediente'
+                  ? 'bg-amber-400/20 text-amber-200'
+                  : 'bg-blue-50 text-blue-700'
+              }`}
+            >
+              Art. 59
+            </span>
+          </button>
         </nav>
 
         {moduloActivo === 'auditor' ? (
@@ -957,6 +981,8 @@ export default function Home() {
             tipoCambioInicial={tipoCambio}
             onPerfilActualizado={(nuevoPerfil) => setPerfil(nuevoPerfil)}
           />
+        ) : moduloActivo === 'expediente' ? (
+          <ExpedienteElectronico accessToken={session.access_token} />
         ) : (
           <div className="space-y-8">
             {/* TARJETA PRINCIPAL DEL CLASIFICADOR */}
