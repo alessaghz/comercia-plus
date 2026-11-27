@@ -228,7 +228,7 @@ export async function GET(request: Request) {
       .select('*')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(20);
+      .limit(50);
 
     if (error) throw error;
     return NextResponse.json({
@@ -237,6 +237,35 @@ export async function GET(request: Request) {
     });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const id = body?.id;
+    const carpetaLimpia = typeof body?.carpeta === 'string' ? body.carpeta.trim().slice(0, 60) : '';
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID del dictamen.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_clasificaciones')
+      .update({ carpeta: carpetaLimpia || null })
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+
+    return NextResponse.json({ ok: true, id, carpeta: carpetaLimpia || null });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message || 'No se pudo actualizar la carpeta.' }, { status: 500 });
   }
 }
 
@@ -264,6 +293,8 @@ export async function POST(request: Request) {
 
     const formData = await request.formData();
     const descripcionProducto = (formData.get('descripcionProducto') as string) || '';
+    const carpetaRaw = (formData.get('carpeta') as string) || '';
+    const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
     const archivo = formData.get('archivo') as File | null;
 
     if (!descripcionProducto.trim() && !archivo) {
@@ -563,6 +594,7 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
       partida: resultado.partida,
       subpartida: resultado.subpartida,
       iva_aplicable: resultado.iva_aplicable,
+      carpeta: carpetaLimpia,
       verificado_supabase: Boolean(registroOficial),
     };
 
@@ -571,6 +603,7 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
       .from('historial_clasificaciones')
       .insert({
         user_id: user.id,
+        carpeta: carpetaLimpia,
         descripcion_usuario: descripcionGuardada,
         archivo_adjunto: archivo ? archivo.name : null,
         fraccion: resultado.fraccion,

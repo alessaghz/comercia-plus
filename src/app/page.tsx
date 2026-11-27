@@ -24,7 +24,10 @@ import {
   Mail,
   Zap,
   Info,
-  Globe
+  Globe,
+  Folder,
+  FolderPlus,
+  Check
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
@@ -59,6 +62,7 @@ export default function Home() {
 
   // Estados del clasificador
   const [descripcion, setDescripcion] = useState('');
+  const [carpetaNueva, setCarpetaNueva] = useState('');
   const [archivo, setArchivo] = useState<File | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +72,13 @@ export default function Home() {
   const [solicitante, setSolicitante] = useState<string>('');
   const [historial, setHistorial] = useState<any[]>([]);
   const [mostrarInfoConfianza, setMostrarInfoConfianza] = useState<boolean>(false);
+
+  // Buscador y carpetas del historial
+  const [busquedaHistorial, setBusquedaHistorial] = useState('');
+  const [carpetaFiltro, setCarpetaFiltro] = useState<string>('__TODAS__');
+  const [editandoCarpetaId, setEditandoCarpetaId] = useState<string | number | null>(null);
+  const [textoCarpetaEdit, setTextoCarpetaEdit] = useState<string>('');
+  const [guardandoCarpeta, setGuardandoCarpeta] = useState<boolean>(false);
 
   const [capitulos, setCapitulos] = useState<CapituloDisponible[]>([]);
   const [capituloActivo, setCapituloActivo] = useState<CapituloDisponible | null>(null);
@@ -321,6 +332,9 @@ export default function Home() {
     try {
       const formData = new FormData();
       formData.append('descripcionProducto', descripcion);
+      if (carpetaNueva.trim()) {
+        formData.append('carpeta', carpetaNueva.trim());
+      }
       if (archivo) {
         formData.append('archivo', archivo);
       }
@@ -350,6 +364,37 @@ export default function Home() {
       setError(err.message);
     } finally {
       setCargando(false);
+    }
+  };
+
+  const handleGuardarCarpeta = async (id: string | number) => {
+    if (!session?.access_token) return;
+    setGuardandoCarpeta(true);
+    try {
+      const res = await fetch('/api/clasificar', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ id, carpeta: textoCarpetaEdit.trim() }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setHistorial((prev) =>
+          prev.map((item) => (item.id === id ? { ...item, carpeta: data.carpeta } : item))
+        );
+        if (resultado?.id === id) {
+          setResultado((prev: any) => (prev ? { ...prev, carpeta: data.carpeta } : prev));
+        }
+        setEditandoCarpetaId(null);
+        setTextoCarpetaEdit('');
+      }
+    } catch (e) {
+      console.error('Error actualizando carpeta:', e);
+    } finally {
+      setGuardandoCarpeta(false);
     }
   };
 
@@ -463,6 +508,37 @@ export default function Home() {
     ? Math.max(0, perfil.limite_consultas - perfil.consultas_usadas)
     : null;
   const limiteAlcanzado = Boolean(perfil && !esAdmin && consultasRestantes === 0);
+
+  // Carpetas únicas y filtrado del historial
+  const carpetasDisponibles: string[] = Array.from(
+    new Set(
+      historial
+        .map((item) => (typeof item.carpeta === 'string' ? item.carpeta.trim() : ''))
+        .filter((c) => c !== '')
+    )
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+
+  const historialFiltrado = historial.filter((item) => {
+    const carpetaItem = typeof item.carpeta === 'string' ? item.carpeta.trim() : '';
+    if (carpetaFiltro === '__SIN_CARPETA__' && carpetaItem !== '') return false;
+    if (
+      carpetaFiltro !== '__TODAS__' &&
+      carpetaFiltro !== '__SIN_CARPETA__' &&
+      carpetaItem !== carpetaFiltro
+    ) {
+      return false;
+    }
+
+    const q = busquedaHistorial.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(item.fraccion || '').toLowerCase().includes(q) ||
+      String(item.nico || '').toLowerCase().includes(q) ||
+      String(item.descripcion_usuario || '').toLowerCase().includes(q) ||
+      String(item.descripcion_oficial || '').toLowerCase().includes(q) ||
+      carpetaItem.toLowerCase().includes(q)
+    );
+  });
 
   // Filtro rápido para el menú de 97 capítulos
   const capitulosFiltrados = capitulos.filter((cap) => {
@@ -898,11 +974,30 @@ export default function Home() {
               </div>
             )}
 
-            <div className="flex justify-end pt-1">
+            {/* CARPETA OPCIONAL + BOTÓN CLASIFICAR */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-2 flex-1 max-w-sm">
+                <Folder className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  list="carpetas-sugeridas"
+                  value={carpetaNueva}
+                  onChange={(e) => setCarpetaNueva(e.target.value)}
+                  maxLength={60}
+                  placeholder="Carpeta / Cliente / Referencia (opcional)"
+                  className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 px-3 py-2 text-xs text-slate-800 placeholder-slate-400 outline-none"
+                />
+                <datalist id="carpetas-sugeridas">
+                  {carpetasDisponibles.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </div>
+
               <button
                 type="submit"
                 disabled={cargando || limiteAlcanzado}
-                className="flex items-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm text-white bg-[#1E3A8A] hover:bg-blue-800 disabled:opacity-50 transition-all shadow-md shadow-blue-900/15 cursor-pointer"
+                className="flex items-center justify-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm text-white bg-[#1E3A8A] hover:bg-blue-800 disabled:opacity-50 transition-all shadow-md shadow-blue-900/15 cursor-pointer shrink-0"
               >
                 {cargando ? (
                   <>
@@ -957,6 +1052,9 @@ export default function Home() {
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-blue-100 font-mono">
                   <span><strong>Folio:</strong> {folioDictamen}</span>
                   {fechaEmision && <span><strong>Emisión:</strong> {fechaEmision}</span>}
+                  {resultado.carpeta && (
+                    <span className="font-sans"><strong>Carpeta:</strong> {resultado.carpeta}</span>
+                  )}
                   {solicitante.trim() && (
                     <span className="font-sans"><strong>Solicitante:</strong> {solicitante.trim()}</span>
                   )}
@@ -1447,41 +1545,131 @@ export default function Home() {
           </section>
         )}
 
-        {/* HISTORIAL RECIENTE */}
-        <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-2 mb-4">
+        {/* HISTORIAL RECIENTE CON BUSCADOR Y CARPETAS */}
+        <section className="no-print rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-blue-600" />
-              <h2 className="text-sm font-extrabold text-slate-900">Mi Historial Reciente de Clasificaciones</h2>
+              <h2 className="text-sm font-extrabold text-slate-900">Mi Historial de Clasificaciones</h2>
+              <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                {historialFiltrado.length}
+              </span>
             </div>
-            <span className="text-[11px] text-slate-400">{session.user?.email}</span>
+
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={busquedaHistorial}
+                onChange={(e) => setBusquedaHistorial(e.target.value)}
+                placeholder="Buscar por fracción, producto o carpeta..."
+                className="w-full rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-600 pl-8 pr-8 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none"
+              />
+              {busquedaHistorial && (
+                <button
+                  type="button"
+                  onClick={() => setBusquedaHistorial('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* FILTRO DE CARPETAS */}
+          {historial.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setCarpetaFiltro('__TODAS__')}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  carpetaFiltro === '__TODAS__'
+                    ? 'bg-blue-900 text-white border-blue-900'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Todas ({historial.length})
+              </button>
+
+              {carpetasDisponibles.map((carp) => {
+                const conteo = historial.filter((i) => (i.carpeta || '').trim() === carp).length;
+                return (
+                  <button
+                    key={carp}
+                    type="button"
+                    onClick={() => setCarpetaFiltro(carp)}
+                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      carpetaFiltro === carp
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-blue-50/70 text-blue-800 border-blue-200 hover:bg-blue-100/80'
+                    }`}
+                  >
+                    <Folder className="w-3 h-3" />
+                    <span>{carp}</span>
+                    <span className="opacity-75">({conteo})</span>
+                  </button>
+                );
+              })}
+
+              {carpetasDisponibles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCarpetaFiltro('__SIN_CARPETA__')}
+                  className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    carpetaFiltro === '__SIN_CARPETA__'
+                      ? 'bg-slate-700 text-white border-slate-700'
+                      : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Sin carpeta
+                </button>
+              )}
+            </div>
+          )}
 
           {historial.length === 0 ? (
             <p className="text-xs text-slate-500">Aún no tienes dictámenes registrados con esta cuenta.</p>
+          ) : historialFiltrado.length === 0 ? (
+            <p className="text-xs text-slate-500 py-2">
+              No se encontraron dictámenes con ese filtro.
+            </p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {historial.map((item) => (
+              {historialFiltrado.map((item) => (
                 <div
                   key={item.id}
                   onClick={() => {
+                    if (editandoCarpetaId === item.id) return;
                     if (item.noms_aplicables) {
-                      setResultado(item.noms_aplicables);
+                      setResultado({
+                        ...item.noms_aplicables,
+                        id: item.id,
+                        carpeta: item.carpeta || null,
+                      });
                       setFolioDictamen(generarFolio(item.id));
                       setFechaEmision(formatearFechaActual());
                       reiniciarSimuladorTratado();
                     }
                   }}
-                  className="py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
+                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-sm font-extrabold text-blue-700">
                         {item.fraccion}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
                         NICO: {item.nico}
                       </span>
+
+                      {item.carpeta && editandoCarpetaId !== item.id && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                          <Folder className="w-3 h-3" />
+                          {item.carpeta}
+                        </span>
+                      )}
+
                       {item.archivo_adjunto && (
                         <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-medium flex items-center gap-1">
                           <FileText className="w-3 h-3" />
@@ -1491,15 +1679,70 @@ export default function Home() {
                     </div>
                     <p className="text-xs text-slate-600 truncate">{item.descripcion_usuario}</p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-bold text-slate-800">IGI: {item.arancel_igi}</div>
-                    <div className="text-[10px] text-slate-400">
-                      {new Date(item.created_at).toLocaleDateString('es-MX', {
-                        day: '2-digit',
-                        month: 'short',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+
+                  <div
+                    className="flex items-center justify-between sm:justify-end gap-3 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {editandoCarpetaId === item.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          list="carpetas-sugeridas"
+                          value={textoCarpetaEdit}
+                          onChange={(e) => setTextoCarpetaEdit(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleGuardarCarpeta(item.id);
+                            if (e.key === 'Escape') setEditandoCarpetaId(null);
+                          }}
+                          maxLength={60}
+                          placeholder="Nombre de carpeta..."
+                          autoFocus
+                          className="w-36 rounded-lg bg-white border border-blue-400 px-2 py-1 text-[11px] text-slate-800 outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={guardandoCarpeta}
+                          onClick={() => handleGuardarCarpeta(item.id)}
+                          className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
+                          title="Guardar carpeta"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditandoCarpetaId(null)}
+                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                          title="Cancelar"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditandoCarpetaId(item.id);
+                          setTextoCarpetaEdit(item.carpeta || '');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
+                        title="Asignar o cambiar carpeta"
+                      >
+                        <FolderPlus className="w-3 h-3" />
+                        <span>{item.carpeta ? 'Mover' : 'Carpeta'}</span>
+                      </button>
+                    )}
+
+                    <div className="text-right">
+                      <div className="text-xs font-bold text-slate-800">IGI: {item.arancel_igi}</div>
+                      <div className="text-[10px] text-slate-400">
+                        {new Date(item.created_at).toLocaleDateString('es-MX', {
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
                     </div>
                   </div>
                 </div>
