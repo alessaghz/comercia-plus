@@ -802,6 +802,9 @@ export default function AsistenteMVE({
                 >
                   <option value="Precio Pagado">Precio Pagado</option>
                   <option value="Precio Por Pagar">Precio Por Pagar</option>
+                  <option value="No aplica (Consignación / Sin enajenación)">
+                    No aplica (Consignación / Sin enajenación)
+                  </option>
                 </select>
               </div>
               <div>

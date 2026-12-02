@@ -58,14 +58,38 @@ async function obtenerOCrearPerfil(userId: string, email?: string | null): Promi
   return nuevoPerfil;
 }
 
+function parsearJsonSeguro(textoRaw: string): any {
+  // 1. Quitar bloques markdown (```json ... ```) si el modelo los incluyó
+  let limpio = textoRaw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  // 2. Aislar el objeto JSON principal { ... }
+  const inicio = limpio.indexOf('{');
+  const fin = limpio.lastIndexOf('}');
+  if (inicio !== -1 && fin !== -1 && fin > inicio) {
+    limpio = limpio.slice(inicio, fin + 1);
+  }
+
+  // 3. Intento directo
+  try {
+    return JSON.parse(limpio);
+  } catch {
+    // 4. Eliminar comas sobrantes antes de } o ]
+    const sinComasSobrantes = limpio.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(sinComasSobrantes);
+  }
+}
+
 async function llamarGeminiJSON(contents: any[], systemInstruction: string): Promise<any> {
-  let response = null;
   let ultimoError: any = null;
 
   for (const modelo of MODELOS) {
     for (let intento = 1; intento <= 2; intento++) {
       try {
-        response = await ai.models.generateContent({
+        const response = await ai.models.generateContent({
           model: modelo,
           contents,
           config: {
@@ -74,24 +98,28 @@ async function llamarGeminiJSON(contents: any[], systemInstruction: string): Pro
             temperature: 0.1,
           },
         });
-        if (response?.text) break;
+
+        if (response?.text) {
+          return parsearJsonSeguro(response.text);
+        }
       } catch (err: any) {
         ultimoError = err;
-        if (err?.status === 503 || err?.message?.includes('high demand') || err?.status === 404) {
-          await esperar(2000);
+        const esErrorJson = err instanceof SyntaxError || err?.message?.includes('JSON');
+        if (
+          esErrorJson ||
+          err?.status === 503 ||
+          err?.message?.includes('high demand') ||
+          err?.status === 404
+        ) {
+          await esperar(1500);
         } else {
           break;
         }
       }
     }
-    if (response?.text) break;
   }
 
-  if (!response?.text) {
-    throw ultimoError || new Error('Los modelos no respondieron tras los reintentos.');
-  }
-
-  return JSON.parse(response.text);
+  throw ultimoError || new Error('Los modelos no respondieron con JSON válido tras los reintentos.');
 }
 
 function aNumero(val: any): number {
@@ -394,7 +422,7 @@ REGLAS ESTRICTAS:
     "vinculacion_influyo_precio": false
   },
   "precio_pago": {
-    "tipo_pago": "Precio Pagado | Precio Por Pagar",
+    "tipo_pago": "Precio Pagado | Precio Por Pagar | No aplica (Consignación / Sin enajenación)",
     "forma_pago": "Transferencia Electrónica | Carta de Crédito | Compensación | Por Definir",
     "fecha_pago_o_vencimiento": "",
     "monto_factura": 0,
