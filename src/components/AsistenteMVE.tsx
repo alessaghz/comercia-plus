@@ -21,7 +21,8 @@ import {
   Search,
   Folder,
   FolderPlus,
-  Check
+  Check,
+  Trash2
 } from 'lucide-react';
 
 interface AsistenteMVEProps {
@@ -136,6 +137,7 @@ export default function AsistenteMVE({
   const [editandoCarpetaId, setEditandoCarpetaId] = useState<string | null>(null);
   const [textoCarpetaEdit, setTextoCarpetaEdit] = useState('');
   const [guardandoCarpeta, setGuardandoCarpeta] = useState(false);
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
 
   const facturaInputRef = useRef<HTMLInputElement>(null);
   const transporteInputRef = useRef<HTMLInputElement>(null);
@@ -290,6 +292,30 @@ export default function AsistenteMVE({
       console.error('Error actualizando carpeta:', e);
     } finally {
       setGuardandoCarpeta(false);
+    }
+  };
+
+  const handleEliminarHistorial = async (id: string) => {
+    const confirmar = window.confirm('¿Seguro que deseas eliminar esta hoja MVE del historial?');
+    if (!confirmar) return;
+
+    setEliminandoId(id);
+    try {
+      const res = await fetch(`/api/asistente-mve?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+
+      if (res.ok) {
+        setHistorial((prev) => prev.filter((item) => item.id !== id));
+        if (mve?.id === id) setMve(null);
+      }
+    } catch (e) {
+      console.error('Error eliminando MVE:', e);
+    } finally {
+      setEliminandoId(null);
     }
   };
 
@@ -1214,18 +1240,33 @@ export default function AsistenteMVE({
                       </button>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditandoCarpetaId(item.id);
-                        setTextoCarpetaEdit(item.carpeta || '');
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
-                      title="Asignar o cambiar carpeta"
-                    >
-                      <FolderPlus className="w-3 h-3" />
-                      <span>{item.carpeta ? 'Mover' : 'Carpeta'}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditandoCarpetaId(item.id);
+                          setTextoCarpetaEdit(item.carpeta || '');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition-colors cursor-pointer"
+                        title="Asignar o cambiar carpeta"
+                      >
+                        <FolderPlus className="w-3 h-3" />
+                        <span>{item.carpeta ? 'Mover' : 'Carpeta'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={eliminandoId === item.id}
+                        onClick={() => handleEliminarHistorial(item.id)}
+                        className="inline-flex items-center justify-center p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 transition-colors cursor-pointer disabled:opacity-50"
+                        title="Eliminar del historial"
+                      >
+                        {eliminandoId === item.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
                   )}
 
                   <div className="text-right">

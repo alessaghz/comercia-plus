@@ -291,6 +291,36 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: error.message || 'No se pudo actualizar la carpeta.' }, { status: 500 });
   }
 }
+export async function DELETE(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id');
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID del dictamen a eliminar.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_clasificaciones')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+
+    return NextResponse.json({ ok: true, id });
+  } catch (error: any) {
+    return NextResponse.json(
+      { error: error.message || 'No se pudo eliminar el dictamen.' },
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(request: Request) {
   try {

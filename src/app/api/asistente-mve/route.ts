@@ -302,6 +302,36 @@ export async function PATCH(request: Request) {
   }
 }
 
+export async function DELETE(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id');
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID de la MVE a eliminar.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_mve')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, id });
+  } catch (error: any) {
+    return NextResponse.json(
+      { error: error.message || 'No se pudo eliminar la MVE.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -400,9 +430,9 @@ REGLAS ESTRICTAS:
 2. INCREMENTABLES (Art. 65 LA): Identifica fletes internacionales, seguros, embalajes, gastos de carga/descarga/manejo hasta punto de entrada a México, comisiones de venta o regalías que corran a cargo del importador y NO estén ya incluidos en el precio pagado/por pagar.
 3. DECREMENTABLES (Art. 66 LA): Identifica gastos posteriores a la importación (flete interior en México, instalación, impuestos locales) únicamente si vienen incluidos dentro del total facturado (ej. Incoterm DDP o DAP con desglose) y pueden comprobarse documentalmente.
 4. COHERENCIA CON INCOTERM:
-   - Si es EXW, FCA o FOB y no se adjuntó flete/seguro, crea una alerta "Advertencia" indicando que faltan los incrementables del Art. 65 LA hasta frontera/puerto mexicano.
-   - Si es CIF o CIP, recuerda confirmar que el flete y seguro ya están incluidos en el precio para no duplicarlos como incrementables.
-   - Si es DDP, recuerda que las contribuciones e impuestos en México deben desglosarse como decrementables si están incluidos en factura.
+  - Si es EXW, FCA o FOB y no se adjuntó flete/seguro, crea una alerta "Advertencia" indicando que faltan los incrementables del Art. 65 LA hasta frontera/puerto mexicano.
+  - Si es CIF o CIP, recuerda confirmar que el flete y seguro ya están incluidos en el precio para no duplicarlos como incrementables.
+  - Si es DDP, recuerda que las contribuciones e impuestos en México deben desglosarse como decrementables si están incluidos en factura.
 5. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
 {
   "datos_generales": {

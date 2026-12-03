@@ -181,6 +181,36 @@ export async function PATCH(request: Request) {
   }
 }
 
+export async function DELETE(request: Request) {
+  try {
+    const user = await obtenerUsuarioAutenticado(request);
+    if (!user) {
+      return NextResponse.json({ error: 'Sesión requerida.' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id');
+
+    if (!id) {
+      return NextResponse.json({ error: 'Falta el ID de la auditoría a eliminar.' }, { status: 400 });
+    }
+
+    const { error } = await supabase
+      .from('historial_auditorias')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id);
+
+    if (error) throw error;
+    return NextResponse.json({ ok: true, id });
+  } catch (error: any) {
+    return NextResponse.json(
+      { error: error.message || 'No se pudo eliminar la auditoría.' },
+      { status: 500 }
+    );
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -262,9 +292,9 @@ REGLAS ESTRICTAS:
 1. Si un campo no es legible o no aparece en el documento, coloca null o "No visible" — NUNCA inventes números ni RFCs.
 2. Extrae hasta las 15 partidas principales del pedimento. En cada fracción devuelve 8 dígitos (XXXX.XX.XX) y el NICO de 2 dígitos.
 3. En "hallazgos" clasifica cada observación por severidad:
-   - "Critico": Errores graves que detonan multa o PAMA (ej. discrepancia de valor/incoterm contra factura, fracción inválida, omisión de permiso/NOM evidente, falta de e-documents obligatorios).
-   - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA) o campos por validar (ej. incrementables en cero con incoterm EXW/FOB, falta de acuse de valor/MVE, identificadores por confirmar).
-   - "OK": Puntos importantes que sí están bien capturados y consistentes.
+  - "Critico": Errores graves que detonan multa o PAMA (ej. discrepancia de valor/incoterm contra factura, fracción inválida, omisión de permiso/NOM evidente, falta de e-documents obligatorios).
+  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA) o campos por validar (ej. incrementables en cero con incoterm EXW/FOB, falta de acuse de valor/MVE, identificadores por confirmar).
+  - "OK": Puntos importantes que sí están bien capturados y consistentes.
 3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (ej. T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es un error crítico ni omisión de contribuciones. En ese caso, clasifícalo como "OK" (o "Advertencia" menor solo si falta confirmar la certificación de origen en expediente).
 4. En "checklist_expediente" evalúa los documentos clave del Art. 59 de la Ley Aduanera (Pedimento validado/pagado, Factura Comercial / COVE, Documento de Transporte BL/AWB/Carta Porte, Manifestación de Valor Electrónica MVE, Certificado de Origen si aplica tratado, Cumplimiento de NOMs/RRNAs, Comprobante de pago/transferencia). Indica si aparece referenciado en el pedimento ("Presente" si se adjuntó o aparece su e-document/COVE claramente, "Por Verificar" si solo se menciona o requiere acuse adicional, "Faltante" si no hay rastro).
 5. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
