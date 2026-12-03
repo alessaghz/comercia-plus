@@ -82,18 +82,38 @@ async function obtenerOCrearPerfil(userId: string, email?: string | null): Promi
   return nuevoPerfil;
 }
 
+function parsearJsonSeguro(textoRaw: string): any {
+  let limpio = textoRaw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const inicio = limpio.indexOf('{');
+  const fin = limpio.lastIndexOf('}');
+  if (inicio !== -1 && fin !== -1 && fin > inicio) {
+    limpio = limpio.slice(inicio, fin + 1);
+  }
+
+  try {
+    return JSON.parse(limpio);
+  } catch {
+    const sinComasSobrantes = limpio.replace(/,\s*([}\]])/g, '$1');
+    return JSON.parse(sinComasSobrantes);
+  }
+}
+
 async function llamarGeminiJSON(
   contents: any[],
   systemInstruction: string,
   temperature = 0.1
 ): Promise<any> {
-  let response = null;
   let ultimoError: any = null;
 
   for (const modelo of MODELOS) {
     for (let intento = 1; intento <= 2; intento++) {
       try {
-        response = await ai.models.generateContent({
+        const response = await ai.models.generateContent({
           model: modelo,
           contents,
           config: {
@@ -102,24 +122,27 @@ async function llamarGeminiJSON(
             temperature,
           },
         });
-        if (response?.text) break;
+        if (response?.text) {
+          return parsearJsonSeguro(response.text);
+        }
       } catch (err: any) {
         ultimoError = err;
-        if (err?.status === 503 || err?.message?.includes('high demand') || err?.status === 404) {
-          await esperar(2000);
+        const esErrorJson = err instanceof SyntaxError || err?.message?.includes('JSON');
+        if (
+          esErrorJson ||
+          err?.status === 503 ||
+          err?.message?.includes('high demand') ||
+          err?.status === 404
+        ) {
+          await esperar(1500);
         } else {
           break;
         }
       }
     }
-    if (response?.text) break;
   }
 
-  if (!response?.text) {
-    throw ultimoError || new Error('Los modelos no respondieron tras los reintentos.');
-  }
-
-  return JSON.parse(response.text);
+  throw ultimoError || new Error('Los modelos no respondieron con JSON válido tras los reintentos.');
 }
 
 async function consultarPartidasPorCapitulos(capitulos: string[]) {
@@ -296,11 +319,20 @@ export async function POST(request: Request) {
     const carpetaRaw = (formData.get('carpeta') as string) || '';
     const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
     const archivo = formData.get('archivo') as File | null;
+    const certificadoOrigen = formData.get('certificadoOrigen') as File | null;
 
-    if (!descripcionProducto.trim() && !archivo) {
+    if (!descripcionProducto.trim() && !archivo && !certificadoOrigen) {
       return NextResponse.json(
         { error: 'Por favor proporciona una descripción técnica o adjunta una foto / ficha técnica PDF.' },
         { status: 400 }
+      );
+    }
+
+    const pesoTotal = (archivo?.size || 0) + (certificadoOrigen?.size || 0);
+    if (pesoTotal > 4.2 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'Los archivos adjuntos superan 4.2 MB en conjunto. Comprime el PDF antes de subirlo.' },
+        { status: 413 }
       );
     }
 
@@ -316,14 +348,32 @@ export async function POST(request: Request) {
       };
     }
 
+    let cooInline: any = null;
+    if (certificadoOrigen && certificadoOrigen.size > 0) {
+      const arrayBuffer = await certificadoOrigen.arrayBuffer();
+      const base64Data = Buffer.from(arrayBuffer).toString('base64');
+      cooInline = {
+        inlineData: {
+          data: base64Data,
+          mimeType: certificadoOrigen.type || 'application/pdf',
+        },
+      };
+    }
+
     const textoBaseUsuario = descripcionProducto.trim()
       ? `Mercancía a clasificar para importación en México:\n"${descripcionProducto.trim()}"`
-      : 'Analiza el archivo adjunto (ficha técnica o imagen) e identifica la mercancía para clasificarla en México.';
+      : adjuntoInline
+        ? 'Analiza el archivo adjunto (ficha técnica o imagen) e identifica la mercancía para clasificarla en México.'
+        : 'Analiza la mercancía principal amparada en el Certificado de Origen adjunto para clasificarla en México.';
 
-    // ETAPA 1: Perfil merceológico + selección de 1 a 3 Capítulos candidatos
+    // ETAPA 1: Perfil merceológico multilingüe + selección de 1 a 3 Capítulos candidatos
     const promptEtapa1 = `
 Eres un Perito Clasificador Aduanal mexicano experto en la LIGIE (7ma Enmienda) y Reglas Generales 1 a 6.
 Tu tarea en esta ETAPA 1 es identificar el perfil merceológico del producto y elegir de 1 a 3 CAPÍTULOS candidatos del siguiente índice oficial.
+
+SOPORTE MULTILINGÜE:
+- Si la descripción o el archivo adjunto viene en inglés, chino (simplificado o tradicional), japonés, coreano, alemán, italiano u otro idioma extranjero, interprétalo con precisión técnica (materiales, composiciones, procesos) y responde TODO en español técnico aduanero mexicano.
+- Reporta el idioma principal de origen en "idioma_detectado" (ej. "Español", "Inglés", "Chino", "Japonés").
 
 CONSIDERA EXPLICITAMENTE:
 - Notas Legales de exclusión (materia constitutiva vs. función principal, tejido de punto Cap. 61 vs. tejido plano Cap. 62, partes de uso general vs. partes exclusivas en Secciones XVI y XVII, juguetes Cap. 95 vs. plástico Cap. 39).
@@ -334,6 +384,7 @@ ${INDICE_COMPACTO_CAPITULOS}
 
 Responde ÚNICAMENTE con JSON válido:
 {
+  "idioma_detectado": "Español | Inglés | Chino | Japonés | etc.",
   "perfil_merceologico": {
     "materia": "Materia constitutiva principal",
     "funcion": "Función principal y uso",
@@ -344,9 +395,13 @@ Responde ÚNICAMENTE con JSON válido:
 }
 `;
 
-    const contenidosEtapa1 = adjuntoInline
-      ? [adjuntoInline, textoBaseUsuario]
-      : [textoBaseUsuario];
+    const contenidosEtapa1: any[] = [];
+    if (adjuntoInline) {
+      contenidosEtapa1.push(adjuntoInline);
+    } else if (cooInline && !descripcionProducto.trim()) {
+      contenidosEtapa1.push(cooInline);
+    }
+    contenidosEtapa1.push(textoBaseUsuario);
 
     const resEtapa1 = await llamarGeminiJSON(contenidosEtapa1, promptEtapa1, 0.1);
 
@@ -431,7 +486,7 @@ Responde ÚNICAMENTE con JSON válido:
       partidasElegidas = filtradas.length > 0 ? filtradas : todasPartidas.slice(0, 4);
     }
 
-    // ETAPA 3: Dictamen final usando SOLO fracciones, NICOs y NOMs reales
+    // ETAPA 3: Dictamen final usando SOLO fracciones, NICOs y NOMs reales (+ análisis de C.O.O. si fue adjuntado)
     const catalogoCandidato = await consultarCatalogoPorPartidas(partidasElegidas);
 
     const catalogoParaPrompt = catalogoCandidato.slice(0, 350).map((f) => ({
@@ -453,6 +508,34 @@ Responde ÚNICAMENTE con JSON válido:
       ? resEtapa1.perfil_merceologico.datos_faltantes
       : [];
 
+    const bloqueInstruccionCoo = cooInline
+      ? `
+9. ANÁLISIS DEL CERTIFICADO DE ORIGEN (C.O.O.) ADJUNTO:
+   - Identifica el tratado aplicable en México (T-MEC / USMCA, TLCUEM / EUR.1, AAE México-Japón, Alianza del Pacífico, TIPAT/CPTPP, TLC Chile, TLC Colombia, etc.) o indica "No identificado" si es un certificado no preferencial (ej. Cámara de Comercio de China).
+   - Verifica país de origen, criterio de origen, periodo de vigencia (blanket period), firma/certificador y requisitos mínimos (ej. los 9 elementos mínimos del Anexo 5-A del T-MEC).
+   - Evalúa si el producto clasificado realmente está amparado en la lista de bienes / partidas HTS del certificado ("producto_cubierto": true o false).
+   - Para "modo_simulador": usa "tmec" si es T-MEC/USMCA válido y cubre el producto; usa "otro_tlc" si es otro TLC preferencial vigente con México válido y cubre el producto; usa "general" si es no preferencial (ej. China), está inválido o no cubre el producto.
+   - Para "exenta_dta": true cuando aplique exención de DTA por tratado (T-MEC, TLCUEM, Chile, Colombia, Costa Rica, Israel, etc.) y false en caso contrario.
+   - Incluye el objeto "analisis_coo" dentro del JSON de respuesta.`
+      : '';
+
+    const bloqueSchemaCoo = cooInline
+      ? `,
+  "analisis_coo": {
+    "presente": true,
+    "tratado_detectado": "T-MEC (USMCA) | TLCUEM | AAE México-Japón | Certificado No Preferencial | etc.",
+    "modo_simulador": "tmec | otro_tlc | general",
+    "pais_origen": "País de origen declarado",
+    "criterio_origen": "Ej. Criterio B / WO / PE",
+    "vigencia": "Ej. 21/08/2026 al 21/08/2027",
+    "estatus_validez": "Válido | Revisar | Inválido",
+    "producto_cubierto": true,
+    "igi_preferencial_sugerido": 0,
+    "exenta_dta": true,
+    "observaciones": "Resumen breve de validez, cumplimiento de datos mínimos, firma y coincidencia con la mercancía clasificada."
+  }`
+      : '';
+
     const systemInstructionFinal = `
 Eres el motor de inteligencia merceológica de ComercIA+, un Perito Clasificador Aduanal experto en la LIGIE de México.
 
@@ -466,14 +549,16 @@ ${JSON.stringify(catalogoParaPrompt)}
 
 REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
 1. PROHIBIDO inventar fracciones, NICOs o tasas de IGI que no aparezcan en la BASE DE DATOS OFICIAL VERIFICADA.
-2. Aplica rigor jurídico citando Reglas Generales (1 a 6), Notas de Sección/Capítulo, Notas Nacionales y Reglas Complementarias.
-3. Si faltan atributos decisivos para la fracción o el NICO (ej. composición exacta, tejido de punto vs. plano, cilindrada, voltaje, talla), establece "nivel_confianza": "Medio" o "Bajo" e indica en "alertas_riesgo" exactamente qué dato técnico falta confirmar.
-4. IVA EN MÉXICO (Art. 2-A LIVA): Asigna "0%" en "iva_aplicable" únicamente cuando proceda por ley (ej. alimentos destinados a consumo humano no preparados como bebida lista para consumo —como café tostado/molido—, medicinas de patente Cap. 30, libros/periódicos/revistas Cap. 49). Para mercancía general asigna "16%".
-5. RRNAs Y PERMISOS SANITARIOS / FITOSANITARIOS: Evalúa el estado físico y proceso térmico antes de sugerir permisos. NO pidas certificado fitosanitario ni inspección SENASICA para productos procesados térmicamente o envasados herméticamente que estén exentos (ej. café tostado/molido en cápsulas, a diferencia del café verde sin tostar). Si una fracción no tiene NOMs/RRNAs precargadas en la base y existe duda, indícalo como validación condicional en VUCEM, no como requisito definitivo.
-6. CERTIFICADOS DE ORIGEN EN "documentos_carpeta": Si el arancel_igi general de la fracción elegida ya es "Exento (0%)", NO sugieras certificado de origen "para trato arancelario preferencial"; solo menciónalo si aplica específicamente para exentar DTA bajo T-MEC.
-7. Sé CONCISO, EJECUTIVO Y ESCANEABLE (máximo 2 líneas por punto, estilo ficha ejecutiva de despacho aduanal).
-8. Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (sin markdown):
+2. SOPORTE MULTILINGÜE: Si la descripción, ficha técnica o certificado viene en inglés, chino, japonés u otro idioma, interpreta con precisión técnica y entrega TODO el dictamen en español técnico aduanero mexicano, conservando SKUs/modelos originales. Indica el idioma en "idioma_detectado".
+3. Aplica rigor jurídico citando Reglas Generales (1 a 6), Notas de Sección/Capítulo, Notas Nacionales y Reglas Complementarias.
+4. Si faltan atributos decisivos para la fracción o el NICO (ej. composición exacta, tejido de punto vs. plano, cilindrada, voltaje, talla), establece "nivel_confianza": "Medio" o "Bajo" e indica en "alertas_riesgo" exactamente qué dato técnico falta confirmar.
+5. IVA EN MÉXICO (Art. 2-A LIVA): Asigna "0%" en "iva_aplicable" únicamente cuando proceda por ley (ej. alimentos destinados a consumo humano no preparados como bebida lista para consumo —como café tostado/molido—, medicinas de patente Cap. 30, libros/periódicos/revistas Cap. 49). Para mercancía general asigna "16%".
+6. RRNAs Y PERMISOS SANITARIOS / FITOSANITARIOS: Evalúa el estado físico y proceso térmico antes de sugerir permisos. NO pidas certificado fitosanitario ni inspección SENASICA para productos procesados térmicamente o envasados herméticamente que estén exentos. Si una fracción no tiene NOMs/RRNAs precargadas en la base y existe duda, indícalo como validación condicional en VUCEM, no como requisito definitivo.
+7. CERTIFICADOS DE ORIGEN EN "documentos_carpeta": Si el arancel_igi general de la fracción elegida ya es "Exento (0%)", NO sugieras certificado de origen "para trato arancelario preferencial"; solo menciónalo si aplica específicamente para exentar DTA bajo T-MEC.
+8. Sé CONCISO, EJECUTIVO Y ESCANEABLE (máximo 2 líneas por punto, estilo ficha ejecutiva de despacho aduanal).${bloqueInstruccionCoo}
+Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (sin markdown):
 {
+  "idioma_detectado": "${resEtapa1?.idioma_detectado || 'Español'}",
   "titulo_dictamen": "Nombre corto y técnico del producto dictaminado",
   "capitulo": "XX",
   "partida": "XX.XX",
@@ -516,13 +601,20 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
     "Documento específico 2 (ej. certificado NOM, ficha técnica o padrón sectorial)",
     "Documento específico 3 (ej. fotografías de etiquetado o empaque)"
   ],
-  "alertas_riesgo": "Advertencia breve sobre tratados (T-MEC/TLCUEM), padrones, criterios SAT/ANAM o datos técnicos por confirmar."
+  "alertas_riesgo": "Advertencia breve sobre tratados (T-MEC/TLCUEM), padrones, criterios SAT/ANAM o datos técnicos por confirmar."${bloqueSchemaCoo}
 }
 `;
 
-    const contenidosFinal = adjuntoInline
-      ? [adjuntoInline, textoBaseUsuario]
-      : [textoBaseUsuario];
+    const contenidosFinal: any[] = [];
+    if (adjuntoInline) {
+      contenidosFinal.push('ARCHIVO DE MERCANCÍA (Ficha técnica o fotografía del producto):');
+      contenidosFinal.push(adjuntoInline);
+    }
+    if (cooInline) {
+      contenidosFinal.push('CERTIFICADO DE ORIGEN (C.O.O.) ADJUNTO PARA VALIDACIÓN DE TRATADO Y PREFERENCIA ARANCELARIA:');
+      contenidosFinal.push(cooInline);
+    }
+    contenidosFinal.push(textoBaseUsuario);
 
     const resultado = await llamarGeminiJSON(contenidosFinal, systemInstructionFinal, 0.1);
 
@@ -583,8 +675,40 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
 
     resultado.alertas_riesgo = alertasFinales;
 
+    const idiomaDetectado = String(
+      resultado?.idioma_detectado || resEtapa1?.idioma_detectado || 'Español'
+    ).trim();
+
+    let analisisCooNormalizado: any = null;
+    if (cooInline && resultado?.analisis_coo && typeof resultado.analisis_coo === 'object') {
+      const rawCoo = resultado.analisis_coo;
+      const modoRaw = String(rawCoo.modo_simulador || 'general').toLowerCase();
+      const modoSimulador =
+        modoRaw === 'tmec' || modoRaw === 'otro_tlc' ? modoRaw : 'general';
+      const igiPrefNum = Number(rawCoo.igi_preferencial_sugerido);
+
+      analisisCooNormalizado = {
+        presente: true,
+        archivo: certificadoOrigen?.name || null,
+        tratado_detectado: String(rawCoo.tratado_detectado || 'No identificado').trim(),
+        modo_simulador: modoSimulador,
+        pais_origen: String(rawCoo.pais_origen || '').trim(),
+        criterio_origen: String(rawCoo.criterio_origen || '').trim(),
+        vigencia: String(rawCoo.vigencia || '').trim(),
+        estatus_validez: String(rawCoo.estatus_validez || 'Revisar').trim(),
+        producto_cubierto: Boolean(rawCoo.producto_cubierto),
+        igi_preferencial_sugerido: Number.isNaN(igiPrefNum)
+          ? 0
+          : Math.max(0, Math.min(100, igiPrefNum)),
+        exenta_dta: Boolean(rawCoo.exenta_dta),
+        observaciones: String(rawCoo.observaciones || '').trim(),
+      };
+    }
+
     const payloadCompleto: any = {
       ...resultado,
+      idioma_detectado: idiomaDetectado,
+      analisis_coo: analisisCooNormalizado,
       identificacion: resultado.identificacion,
       sustento: resultado.sustento,
       desglose_ligie: resultado.desglose_ligie,
@@ -598,14 +722,24 @@ REGLAS ESTRICTAS DE CLASIFICACIÓN Y RESPUESTA:
       verificado_supabase: Boolean(registroOficial),
     };
 
-    const descripcionGuardada = descripcionProducto.trim() || `Análisis de archivo: ${archivo?.name}`;
+    const archivosEtiqueta = [
+      archivo ? archivo.name : null,
+      certificadoOrigen ? `C.O.O.: ${certificadoOrigen.name}` : null,
+    ]
+      .filter(Boolean)
+      .join(' + ');
+
+    const descripcionGuardada =
+      descripcionProducto.trim() ||
+      (archivo ? `Análisis de archivo: ${archivo.name}` : `Análisis con C.O.O.: ${certificadoOrigen?.name}`);
+
     const { data: insertado } = await supabase
       .from('historial_clasificaciones')
       .insert({
         user_id: user.id,
         carpeta: carpetaLimpia,
         descripcion_usuario: descripcionGuardada,
-        archivo_adjunto: archivo ? archivo.name : null,
+        archivo_adjunto: archivosEtiqueta || null,
         fraccion: resultado.fraccion,
         nico: resultado.nico,
         descripcion_oficial: resultado.descripcion_oficial,

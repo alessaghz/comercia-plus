@@ -28,6 +28,7 @@ import {
   Folder,
   FolderPlus,
   Check,
+  CheckCircle2,
   FileSearch,
   FileSpreadsheet,
   FolderOpen
@@ -74,6 +75,7 @@ export default function Home() {
   const [descripcion, setDescripcion] = useState('');
   const [carpetaNueva, setCarpetaNueva] = useState('');
   const [archivo, setArchivo] = useState<File | null>(null);
+  const [certificadoOrigen, setCertificadoOrigen] = useState<File | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultado, setResultado] = useState<any>(null);
@@ -116,6 +118,7 @@ export default function Home() {
   const [ivaTasa, setIvaTasa] = useState<number>(0.16);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cooInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -158,12 +161,26 @@ export default function Home() {
     }
   }, [session?.access_token]);
 
-  const reiniciarSimuladorTratado = () => {
+  const aplicarTratadoDesdeDictamen = (dictamen?: any) => {
+    setMostrarInfoConfianza(false);
+    setMostrarSimulador(false);
+
+    const coo = dictamen?.analisis_coo;
+    if (
+      coo?.presente &&
+      coo?.producto_cubierto &&
+      coo?.estatus_validez !== 'Inválido' &&
+      (coo?.modo_simulador === 'tmec' || coo?.modo_simulador === 'otro_tlc')
+    ) {
+      setModoTratado(coo.modo_simulador);
+      setIgiPreferencial(String(coo.igi_preferencial_sugerido ?? 0));
+      setExentarDtaOtroTlc(Boolean(coo.exenta_dta));
+      return;
+    }
+
     setModoTratado('general');
     setIgiPreferencial('0');
     setExentarDtaOtroTlc(false);
-    setMostrarSimulador(false);
-    setMostrarInfoConfianza(false);
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -326,13 +343,19 @@ export default function Home() {
 
   const handleClasificar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!descripcion.trim() && !archivo) {
+    if (!descripcion.trim() && !archivo && !certificadoOrigen) {
       setError('Por favor ingresa una descripción técnica o adjunta un archivo.');
       return;
     }
 
     if (!session?.access_token) {
       setError('Tu sesión expiró. Vuelve a iniciar sesión.');
+      return;
+    }
+
+    const pesoTotal = (archivo?.size || 0) + (certificadoOrigen?.size || 0);
+    if (pesoTotal > 4.2 * 1024 * 1024) {
+      setError('Los archivos adjuntos superan 4.2 MB en conjunto. Comprime el PDF antes de subirlo.');
       return;
     }
 
@@ -348,6 +371,9 @@ export default function Home() {
       }
       if (archivo) {
         formData.append('archivo', archivo);
+      }
+      if (certificadoOrigen) {
+        formData.append('certificadoOrigen', certificadoOrigen);
       }
 
       const res = await fetch('/api/clasificar', {
@@ -369,7 +395,7 @@ export default function Home() {
       }
       setFolioDictamen(generarFolio(data?.id ?? data?.folio));
       setFechaEmision(formatearFechaActual());
-      reiniciarSimuladorTratado();
+      aplicarTratadoDesdeDictamen(data);
       cargarHistorialYPerfil(session.access_token);
     } catch (err: any) {
       setError(err.message);
@@ -991,13 +1017,13 @@ export default function Home() {
                 <div>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 text-[11px] font-bold uppercase tracking-wider mb-2">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    Motor Merceológico LIGIE / TIGIE
+                    Motor Merceológico LIGIE / TIGIE · Multilingüe (ES / EN / ZH)
                   </div>
                   <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
                     Clasificación Arancelaria Asistida y Detección de NOMs
                   </h1>
                   <p className="text-sm text-slate-500 mt-1">
-                    Describe la mercancía o adjunta su ficha técnica (PDF) / fotografía del producto para análisis multimodal.
+                    Describe la mercancía en cualquier idioma, adjunta ficha técnica/foto y opcionalmente su Certificado de Origen (C.O.O.) para detectar el tratado aplicable.
                   </p>
                 </div>
               </div>
@@ -1008,7 +1034,7 @@ export default function Home() {
                     rows={4}
                     value={descripcion}
                     onChange={(e) => setDescripcion(e.target.value)}
-                    placeholder="Ej: Taza de cerámica común para servicio de mesa, esmaltada con decoración gráfica..."
+                    placeholder="Ej: 100% Virgin Wool woven fabric, carded wool, 261 yards... / o descripción en español o chino"
                     className="w-full rounded-xl bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10 px-4 py-3.5 text-sm text-slate-900 placeholder-slate-400 outline-none transition-all resize-none"
                   />
                   {descripcion && (
@@ -1023,58 +1049,101 @@ export default function Home() {
                   )}
                 </div>
 
-                {/* BARRA DE ADJUNTOS Y EJEMPLOS */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".pdf,image/jpeg,image/png,image/webp"
-                      onChange={(e) => setArchivo(e.target.files?.[0] || null)}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-2 text-xs font-medium text-slate-600 hover:text-blue-700 transition-colors cursor-pointer"
-                    >
-                      <Paperclip className="w-4 h-4 text-blue-600" />
-                      <span>
-                        {archivo ? archivo.name : 'Adjuntar Ficha Técnica (PDF) o Foto del producto (JPG, PNG, WebP)'}
-                      </span>
-                    </button>
-                    {archivo && (
+                {/* BARRA DE ADJUNTOS (FICHA/FOTO + C.O.O.) Y EJEMPLOS */}
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    {/* ADJUNTO 1: FICHA TÉCNICA / FOTO */}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".pdf,image/jpeg,image/png,image/webp"
+                        onChange={(e) => setArchivo(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
                       <button
                         type="button"
-                        onClick={() => {
-                          setArchivo(null);
-                          if (fileInputRef.current) fileInputRef.current.value = '';
-                        }}
-                        className="text-xs font-semibold text-rose-600 hover:text-rose-700 ml-1 cursor-pointer"
+                        onClick={() => fileInputRef.current?.click()}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          archivo
+                            ? 'bg-blue-50 border-blue-300 text-blue-800'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:text-blue-700'
+                        }`}
                       >
-                        (Quitar)
+                        <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span className="truncate max-w-[220px]">
+                          {archivo ? archivo.name : 'Ficha Técnica (PDF) o Foto'}
+                        </span>
                       </button>
+                      {archivo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArchivo(null);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                          }}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          (Quitar)
+                        </button>
+                      )}
+
+                      {/* ADJUNTO 2: CERTIFICADO DE ORIGEN (C.O.O.) */}
+                      <input
+                        ref={cooInputRef}
+                        type="file"
+                        accept=".pdf,image/jpeg,image/png,image/webp"
+                        onChange={(e) => setCertificadoOrigen(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => cooInputRef.current?.click()}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          certificadoOrigen
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-400 hover:text-emerald-700'
+                        }`}
+                        title="Detecta automáticamente T-MEC, TLCUEM u otros tratados y aplica preferencia en el simulador"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate max-w-[220px]">
+                          {certificadoOrigen ? `C.O.O.: ${certificadoOrigen.name}` : 'Adjuntar C.O.O. (Tratado)'}
+                        </span>
+                      </button>
+                      {certificadoOrigen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCertificadoOrigen(null);
+                            if (cooInputRef.current) cooInputRef.current.value = '';
+                          }}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          (Quitar)
+                        </button>
+                      )}
+                    </div>
+
+                    {ejemplosVisibles.length > 0 && (
+                      <div className="flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                        <span className="flex items-center gap-1 font-medium text-slate-500">
+                          <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                          Ejemplos:
+                        </span>
+                        {ejemplosVisibles.map((cap) => (
+                          <button
+                            key={cap.capitulo}
+                            type="button"
+                            onClick={() => seleccionarCapitulo(cap)}
+                            className="px-2 py-1 rounded-md bg-white hover:bg-blue-50 text-blue-700 border border-slate-200 hover:border-blue-300 font-semibold transition-colors shadow-2xs cursor-pointer"
+                          >
+                            Cap. {cap.capitulo}
+                          </button>
+                        ))}
+                      </div>
                     )}
                   </div>
-
-                  {ejemplosVisibles.length > 0 && (
-                    <div className="flex items-center gap-2 text-xs text-slate-500 flex-wrap">
-                      <span className="flex items-center gap-1 font-medium text-slate-500">
-                        <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                        Ejemplos:
-                      </span>
-                      {ejemplosVisibles.map((cap) => (
-                        <button
-                          key={cap.capitulo}
-                          type="button"
-                          onClick={() => seleccionarCapitulo(cap)}
-                          className="px-2.5 py-1 rounded-md bg-white hover:bg-blue-50 text-blue-700 border border-slate-200 hover:border-blue-300 font-semibold transition-colors shadow-2xs cursor-pointer"
-                        >
-                          Cap. {cap.capitulo}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </div>
 
                 {limiteAlcanzado && (
@@ -1152,12 +1221,21 @@ export default function Home() {
                   />
                 </div>
 
-                {/* ENCABEZADO DEL DICTAMEN CON FOLIO, FECHA Y FRACCIÓN */}
+                {/* ENCABEZADO DEL DICTAMEN CON FOLIO, FECHA, IDIOMA Y FRACCIÓN */}
                 <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1.5">
-                    <h2 className="text-lg sm:text-xl font-bold tracking-tight">
-                      Ficha de Clasificación Merceológica
-                    </h2>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+                        Ficha de Clasificación Merceológica
+                      </h2>
+                      {resultado.idioma_detectado &&
+                        resultado.idioma_detectado.toLowerCase() !== 'español' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-100 border border-cyan-300/30 text-[10px] font-bold">
+                            <Globe className="w-3 h-3" />
+                            Traducido de: {resultado.idioma_detectado}
+                          </span>
+                        )}
+                    </div>
                     <p className="text-[11px] uppercase tracking-widest text-blue-200">
                       DICTAMEN TÉCNICO OFICIAL — COMERCIA+
                     </p>
@@ -1258,6 +1336,104 @@ export default function Home() {
                     </div>
                   )}
                 </div>
+
+                {/* TARJETA DE VALIDACIÓN DE CERTIFICADO DE ORIGEN (C.O.O.) */}
+                {resultado.analisis_coo?.presente && (
+                  <div
+                    className={`print-avoid-break rounded-xl border p-4 space-y-3 ${
+                      resultado.analisis_coo.estatus_validez === 'Válido' &&
+                      resultado.analisis_coo.producto_cubierto
+                        ? 'bg-emerald-50/70 border-emerald-200 border-l-4 border-l-emerald-600'
+                        : resultado.analisis_coo.estatus_validez === 'Inválido' ||
+                            !resultado.analisis_coo.producto_cubierto
+                          ? 'bg-rose-50/70 border-rose-200 border-l-4 border-l-rose-600'
+                          : 'bg-amber-50/70 border-amber-200 border-l-4 border-l-amber-500'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Globe className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                          Análisis de Certificado de Origen (C.O.O.) · {resultado.analisis_coo.tratado_detectado}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            resultado.analisis_coo.estatus_validez === 'Válido'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : resultado.analisis_coo.estatus_validez === 'Inválido'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {resultado.analisis_coo.estatus_validez}
+                        </span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            resultado.analisis_coo.producto_cubierto
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {resultado.analisis_coo.producto_cubierto
+                            ? 'Mercancía amparada'
+                            : 'Mercancía NO amparada'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="rounded-lg bg-white/80 border border-slate-200/80 p-2.5">
+                        <div className="text-[10px] font-bold text-slate-500 uppercase">País de Origen</div>
+                        <div className="font-bold text-slate-900 mt-0.5">
+                          {resultado.analisis_coo.pais_origen || 'No especificado'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 border border-slate-200/80 p-2.5">
+                        <div className="text-[10px] font-bold text-slate-500 uppercase">Criterio</div>
+                        <div className="font-bold text-slate-900 mt-0.5">
+                          {resultado.analisis_coo.criterio_origen || 'No indicado'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 border border-slate-200/80 p-2.5">
+                        <div className="text-[10px] font-bold text-slate-500 uppercase">Vigencia</div>
+                        <div className="font-bold text-slate-900 mt-0.5">
+                          {resultado.analisis_coo.vigencia || 'Por verificar'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 border border-slate-200/80 p-2.5">
+                        <div className="text-[10px] font-bold text-slate-500 uppercase">Preferencia / DTA</div>
+                        <div className="font-bold text-emerald-800 mt-0.5">
+                          IGI {resultado.analisis_coo.igi_preferencial_sugerido}% ·{' '}
+                          {resultado.analisis_coo.exenta_dta ? 'DTA Exento' : 'DTA Normal'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {resultado.analisis_coo.observaciones && (
+                      <p className="text-xs text-slate-700">{resultado.analisis_coo.observaciones}</p>
+                    )}
+
+                    {modoTratado !== 'general' && !mostrarSimulador && (
+                      <div className="no-print flex items-center justify-between gap-2 pt-1 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Preferencia pre-cargada automáticamente en el Simulador Land Cost.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMostrarSimulador(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          <Calculator className="w-3.5 h-3.5" />
+                          <span>Ver ahorro en Simulador</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="print-avoid-break grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="rounded-xl border border-slate-200 border-l-4 border-l-blue-600 p-4 space-y-2">
@@ -1761,7 +1937,7 @@ export default function Home() {
                           });
                           setFolioDictamen(generarFolio(item.id));
                           setFechaEmision(formatearFechaActual());
-                          reiniciarSimuladorTratado();
+                          aplicarTratadoDesdeDictamen(item.noms_aplicables);
                         }
                       }}
                       className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 px-3 rounded-xl transition-colors cursor-pointer"
@@ -1774,6 +1950,13 @@ export default function Home() {
                           <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
                             NICO: {item.nico}
                           </span>
+
+                          {item.noms_aplicables?.analisis_coo?.tratado_detectado && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                              <Globe className="w-3 h-3" />
+                              {item.noms_aplicables.analisis_coo.tratado_detectado}
+                            </span>
+                          )}
 
                           {item.carpeta && editandoCarpetaId !== item.id && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
