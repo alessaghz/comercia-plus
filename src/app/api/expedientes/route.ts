@@ -25,7 +25,38 @@ const MIME_PERMITIDOS = new Set([
   'image/webp',
   'application/xml',
   'text/xml',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'text/csv',
+  'application/csv',
 ]);
+
+const MIME_POR_EXTENSION: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.xml': 'application/xml',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.xls': 'application/vnd.ms-excel',
+  '.csv': 'text/csv',
+};
+
+function resolverMimePermitido(archivo: File): string | null {
+  const mimeRaw = (archivo.type || '').toLowerCase().trim();
+  if (MIME_PERMITIDOS.has(mimeRaw)) {
+    return mimeRaw === 'application/csv' ? 'text/csv' : mimeRaw;
+  }
+
+  const nombre = (archivo.name || '').toLowerCase().trim();
+  const extMatch = nombre.match(/\.[a-z0-9]+$/);
+  if (extMatch && MIME_POR_EXTENSION[extMatch[0]]) {
+    return MIME_POR_EXTENSION[extMatch[0]];
+  }
+
+  return null;
+}
 
 async function obtenerUsuarioAutenticado(request: Request) {
   const authHeader = request.headers.get('authorization') || '';
@@ -200,15 +231,15 @@ export async function POST(request: Request) {
       // Límite compatible con Vercel Serverless (4.5 MB máx.)
       if (archivo.size > 4.2 * 1024 * 1024) {
         return NextResponse.json(
-          { error: 'El archivo excede 4.2 MB. Comprime el PDF antes de subirlo.' },
+          { error: 'El archivo excede 4.2 MB. Comprime el archivo antes de subirlo.' },
           { status: 413 }
         );
       }
 
-      const mime = archivo.type || 'application/pdf';
-      if (!MIME_PERMITIDOS.has(mime)) {
+      const mime = resolverMimePermitido(archivo);
+      if (!mime) {
         return NextResponse.json(
-          { error: 'Formato no permitido. Sube PDF, JPG, PNG, WebP o XML.' },
+          { error: 'Formato no permitido. Sube PDF, Excel (.xlsx/.xls/.csv), JPG, PNG, WebP o XML.' },
           { status: 400 }
         );
       }

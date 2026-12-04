@@ -1037,6 +1037,7 @@ export default function Home() {
             limiteAlcanzado={limiteAlcanzado}
             limiteConsultas={perfil?.limite_consultas}
             onPerfilActualizado={(nuevoPerfil) => setPerfil(nuevoPerfil)}
+            onIrAExpediente={() => setModuloActivo('expediente')}
           />
         ) : moduloActivo === 'mve' ? (
           <AsistenteMVE

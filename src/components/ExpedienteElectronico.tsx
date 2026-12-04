@@ -756,7 +756,7 @@ export default function ExpedienteElectronico({ accessToken }: ExpedienteElectro
                             <span className="text-[11px] text-slate-400 italic">
                               {estado === 'no_aplica'
                                 ? 'Marcado como no aplicable para esta operación.'
-                                : 'Sin archivo adjunto (PDF, JPG, PNG o XML, máx. 4.2 MB)'}
+                                : 'Sin archivo adjunto (PDF, Excel, CSV, XML o imagen, máx. 4.2 MB)'}
                             </span>
                           )}
 
@@ -796,7 +796,7 @@ export default function ExpedienteElectronico({ accessToken }: ExpedienteElectro
                                   <span>{estado === 'cargado' ? 'Reemplazar' : 'Subir archivo'}</span>
                                   <input
                                     type="file"
-                                    accept=".pdf,.xml,image/jpeg,image/png,image/webp"
+                                    accept=".pdf,.xml,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
                                     className="hidden"
                                     onChange={(e) => {
                                       const f = e.target.files?.[0];

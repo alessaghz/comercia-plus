@@ -15,6 +15,8 @@ import {
   FileSpreadsheet,
   Search,
   Plus,
+  Calculator,
+  EyeOff,
 } from 'lucide-react';
 
 interface ClasificadorFacturaProps {
@@ -43,6 +45,13 @@ export default function ClasificadorFactura({
   const [resultado, setResultado] = useState<any>(null);
   const [filtroPartidas, setFiltroPartidas] = useState<'todas' | 'tratado' | 'general'>('todas');
 
+  // Estados del Simulador de Contribuciones Multi-partida
+  const [mostrarSimulador, setMostrarSimulador] = useState(false);
+  const [tipoCambio, setTipoCambio] = useState('19.65');
+  const [incrementables, setIncrementables] = useState('0');
+  const [exentarDtaTlc, setExentarDtaTlc] = useState(true);
+  const [prvFijo, setPrvFijo] = useState('330');
+
   const facturaInputRef = useRef<HTMLInputElement>(null);
   const cooInputRef = useRef<HTMLInputElement>(null);
 
@@ -50,6 +59,7 @@ export default function ClasificadorFactura({
     if (resultadoExterno && resultadoExterno.tipo_dictamen === 'factura_multipartida') {
       setResultado(resultadoExterno);
       setFiltroPartidas('todas');
+      setMostrarSimulador(false);
       setError(null);
     }
   }, [resultadoExterno]);
@@ -59,6 +69,17 @@ export default function ClasificadorFactura({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+
+  const formatEntero = (num: number) =>
+    Math.round(Number(num || 0)).toLocaleString('en-US');
+
+  const parsearTasaIgi = (igiStr?: string) => {
+    if (!igiStr) return 0;
+    const limpio = String(igiStr).trim();
+    if (/exent|^ex\.?$|prohibid/i.test(limpio)) return 0;
+    const match = limpio.match(/(\d+(\.\d+)?)/);
+    return match ? parseFloat(match[1]) / 100 : 0;
+  };
 
   const agregarArchivos = (
     nuevos: FileList | null,
@@ -130,6 +151,7 @@ export default function ClasificadorFactura({
 
       setResultado(data);
       setFiltroPartidas('todas');
+      setMostrarSimulador(false);
       onResultadoGuardado(data);
     } catch (err: any) {
       setError(err.message || 'Error al procesar la factura.');
@@ -146,9 +168,10 @@ export default function ClasificadorFactura({
       'Descripción (ES)',
       'Origen',
       'HTS Origen',
-      'Cantidad',
+      'Cantidad Artículos',
       'UM Comercial',
-      'Valor',
+      'Precio Unitario Prom.',
+      'Valor Total',
       'Fracción TIGIE',
       'NICO',
       'Validado TIGIE',
@@ -162,16 +185,20 @@ export default function ClasificadorFactura({
 
     const escapar = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
 
-    const filas = resultado.partidas.map((p: any) =>
-      [
+    const filas = resultado.partidas.map((p: any) => {
+      const cant = Number(p.cantidad_total || 0);
+      const val = Number(p.valor_total || 0);
+      const unitario = cant > 0 ? (val / cant).toFixed(4) : '';
+      return [
         p.numero_grupo,
         p.skus_incluidos,
         p.descripcion_es,
         p.pais_origen,
         p.hts_origen,
-        p.cantidad_total,
+        cant,
         p.unidad_comercial,
-        p.valor_total,
+        unitario,
+        val,
         p.fraccion,
         p.nico,
         p.validado_tigie
@@ -187,8 +214,8 @@ export default function ClasificadorFactura({
         p.alerta_partida,
       ]
         .map(escapar)
-        .join(',')
-    );
+        .join(',');
+    });
 
     const csv = '\uFEFF' + [encabezados.map(escapar).join(','), ...filas].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -201,11 +228,64 @@ export default function ClasificadorFactura({
     URL.revokeObjectURL(url);
   };
 
-  const partidasVisibles = (resultado?.partidas || []).filter((p: any) => {
+  const partidasTodas: any[] = Array.isArray(resultado?.partidas) ? resultado.partidas : [];
+  const partidasVisibles = partidasTodas.filter((p: any) => {
     if (filtroPartidas === 'tratado') return Boolean(p.aplica_tratado);
     if (filtroPartidas === 'general') return !p.aplica_tratado;
     return true;
   });
+
+  // Cálculos consolidados de contribuciones multi-partida
+  const tcNum = Math.max(0.0001, parseFloat(tipoCambio) || 19.65);
+  const incUsd = Math.max(0, parseFloat(incrementables) || 0);
+  const prvNum = Math.max(0, parseFloat(prvFijo) || 0);
+  const totalFacturaUsd =
+    Number(resultado?.datos_factura?.total_factura) ||
+    partidasTodas.reduce((acc, p) => acc + Number(p.valor_total || 0), 0);
+
+  const desgloseContribuciones = partidasTodas.map((p: any) => {
+    const valUsd = Number(p.valor_total || 0);
+    const proporcion = totalFacturaUsd > 0 ? valUsd / totalFacturaUsd : 0;
+    const incProrrateadoUsd = incUsd * proporcion;
+    const vaMxn = (valUsd + incProrrateadoUsd) * tcNum;
+
+    const tasaGeneral = parsearTasaIgi(p.arancel_igi_general);
+    const tasaAplicada = p.aplica_tratado ? 0 : tasaGeneral;
+
+    const igiMxn = vaMxn * tasaAplicada;
+    const igiGeneralMxn = vaMxn * tasaGeneral;
+
+    const dtaExento = Boolean(p.aplica_tratado && exentarDtaTlc);
+    const dtaMxn = dtaExento ? 0 : vaMxn * 0.008;
+    const dtaGeneralMxn = vaMxn * 0.008;
+
+    const ivaMxn = (vaMxn + igiMxn + dtaMxn) * 0.16;
+    const ivaGeneralMxn = (vaMxn + igiGeneralMxn + dtaGeneralMxn) * 0.16;
+
+    return {
+      numero_grupo: p.numero_grupo,
+      fraccion: p.fraccion,
+      descripcion_es: p.descripcion_es,
+      aplica_tratado: Boolean(p.aplica_tratado),
+      tasaGeneral,
+      tasaAplicada,
+      vaMxn,
+      igiMxn,
+      dtaMxn,
+      ivaMxn,
+      totalPartidaMxn: igiMxn + dtaMxn + ivaMxn,
+      totalGeneralPartidaMxn: igiGeneralMxn + dtaGeneralMxn + ivaGeneralMxn,
+    };
+  });
+
+  const sumaVaMxn = desgloseContribuciones.reduce((acc, r) => acc + r.vaMxn, 0);
+  const sumaIgiMxn = desgloseContribuciones.reduce((acc, r) => acc + r.igiMxn, 0);
+  const sumaDtaMxn = desgloseContribuciones.reduce((acc, r) => acc + r.dtaMxn, 0);
+  const sumaIvaMxn = desgloseContribuciones.reduce((acc, r) => acc + r.ivaMxn, 0);
+  const totalContribucionesMxn = sumaIgiMxn + sumaDtaMxn + sumaIvaMxn + prvNum;
+  const totalSinTratadoMxn =
+    desgloseContribuciones.reduce((acc, r) => acc + r.totalGeneralPartidaMxn, 0) + prvNum;
+  const ahorroTlcMxn = Math.max(0, totalSinTratadoMxn - totalContribucionesMxn);
 
   return (
     <div className="space-y-6">
@@ -589,115 +669,311 @@ export default function ClasificadorFactura({
                   <th className="p-2.5">Fracción / NICO</th>
                   <th className="p-2.5">Mercancía (ES) & SKUs</th>
                   <th className="p-2.5">Origen / HTS</th>
-                  <th className="p-2.5 text-right">Cant. / Valor</th>
+                  <th className="p-2.5 text-right">Artículos / Valor</th>
                   <th className="p-2.5">IGI / Tratado</th>
                   <th className="p-2.5">NOMs & Alertas</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {partidasVisibles.map((p: any, idx: number) => (
-                  <tr key={idx} className="hover:bg-slate-50/70 align-top">
-                    <td className="p-2.5 font-mono font-bold text-slate-500">{p.numero_grupo}</td>
-                    <td className="p-2.5 whitespace-nowrap">
-                      <div className="font-mono font-extrabold text-blue-800">{p.fraccion}</div>
-                      <div className="text-[10px] text-slate-500">
-                        NICO: <strong>{p.nico}</strong> · {p.unidad_medida_tigie}
-                      </div>
-                      <span
-                        className={`inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                          p.validado_tigie
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : p.sugerencia_subpartida
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {p.validado_tigie ? (
-                          <>
-                            <CheckCircle2 className="w-2.5 h-2.5" />
-                            Vigente TIGIE
-                          </>
-                        ) : p.sugerencia_subpartida ? (
-                          <>
-                            <CheckCircle2 className="w-2.5 h-2.5" />
-                            Validada (Subpartida)
-                          </>
-                        ) : (
-                          'Por validar'
+                {partidasVisibles.map((p: any, idx: number) => {
+                  const cant = Number(p.cantidad_total || 0);
+                  const val = Number(p.valor_total || 0);
+                  const precioUnitario = cant > 0 ? val / cant : 0;
+
+                  return (
+                    <tr key={idx} className="hover:bg-slate-50/70 align-top">
+                      <td className="p-2.5 font-mono font-bold text-slate-500">{p.numero_grupo}</td>
+                      <td className="p-2.5 whitespace-nowrap">
+                        <div className="font-mono font-extrabold text-blue-800">{p.fraccion}</div>
+                        <div className="text-[10px] text-slate-500">
+                          NICO: <strong>{p.nico}</strong> · {p.unidad_medida_tigie}
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            p.validado_tigie
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : p.sugerencia_subpartida
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {p.validado_tigie ? (
+                            <>
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              Vigente TIGIE
+                            </>
+                          ) : p.sugerencia_subpartida ? (
+                            <>
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              Validada (Subpartida)
+                            </>
+                          ) : (
+                            'Por validar'
+                          )}
+                        </span>
+                      </td>
+                      <td className="p-2.5 max-w-xs space-y-1">
+                        <div className="font-semibold text-slate-900">{p.descripcion_es}</div>
+                        {p.skus_incluidos && (
+                          <div className="text-[10px] font-mono text-slate-500">{p.skus_incluidos}</div>
                         )}
-                      </span>
-                    </td>
-                    <td className="p-2.5 max-w-xs space-y-1">
-                      <div className="font-semibold text-slate-900">{p.descripcion_es}</div>
-                      {p.skus_incluidos && (
-                        <div className="text-[10px] font-mono text-slate-500">{p.skus_incluidos}</div>
-                      )}
-                      {p.sustento_breve && (
-                        <div className="text-[10px] text-slate-600 italic">{p.sustento_breve}</div>
-                      )}
-                    </td>
-                    <td className="p-2.5 whitespace-nowrap">
-                      <span
-                        className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
-                          p.pais_origen === 'CN' || p.pais_origen === 'CHN'
-                            ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                            : 'bg-slate-100 text-slate-800'
-                        }`}
-                      >
-                        {p.pais_origen}
-                      </span>
-                      {p.hts_origen && (
-                        <div className="text-[10px] font-mono text-slate-500 mt-1">
-                          HTS: {p.hts_origen}
+                        {p.sustento_breve && (
+                          <div className="text-[10px] text-slate-600 italic">{p.sustento_breve}</div>
+                        )}
+                      </td>
+                      <td className="p-2.5 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono font-bold text-[10px] ${
+                            p.pais_origen === 'CN' || p.pais_origen === 'CHN'
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-slate-100 text-slate-800'
+                          }`}
+                        >
+                          {p.pais_origen}
+                        </span>
+                        {p.hts_origen && (
+                          <div className="text-[10px] font-mono text-slate-500 mt-1">
+                            HTS: {p.hts_origen}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-right whitespace-nowrap font-mono space-y-0.5">
+                        <div className="font-bold text-slate-900">${formatMoney(val)}</div>
+                        <div className="text-[10px] font-semibold text-blue-800">
+                          {cant.toLocaleString('en-US')} {p.unidad_comercial || 'EA'}
                         </div>
-                      )}
-                    </td>
-                    <td className="p-2.5 text-right whitespace-nowrap font-mono">
-                      <div className="font-bold text-slate-900">${formatMoney(p.valor_total)}</div>
-                      <div className="text-[10px] text-slate-500">
-                        {Number(p.cantidad_total || 0).toLocaleString('en-US')} {p.unidad_comercial}
-                      </div>
-                    </td>
-                    <td className="p-2.5 space-y-1 max-w-[150px]">
-                      <div className="text-[11px] font-bold text-slate-800 whitespace-nowrap">
-                        TIGIE: {p.arancel_igi_general}
-                      </div>
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold leading-tight whitespace-normal ${
-                          p.aplica_tratado
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {p.tratado_aplicable}
-                      </span>
-                    </td>
-                    <td className="p-2.5 max-w-[200px] space-y-1">
-                      {Array.isArray(p.noms_tigie) && p.noms_tigie.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {p.noms_tigie.map((nom: string, nIdx: number) => (
-                            <span
-                              key={nIdx}
-                              className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[9px] font-bold"
-                            >
-                              {nom}
-                            </span>
-                          ))}
+                        {cant > 0 && (
+                          <div className="text-[9px] text-slate-400">
+                            ${precioUnitario.toFixed(2)} / {p.unidad_comercial || 'EA'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 space-y-1 max-w-[150px]">
+                        <div className="text-[11px] font-bold text-slate-800 whitespace-nowrap">
+                          TIGIE: {p.arancel_igi_general}
                         </div>
-                      )}
-                      {p.alerta_partida ? (
-                        <p className="text-[10px] text-amber-800">{p.alerta_partida}</p>
-                      ) : (
-                        (!p.noms_tigie || p.noms_tigie.length === 0) && (
-                          <span className="text-[10px] text-slate-400">Sin alertas</span>
-                        )
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold leading-tight whitespace-normal ${
+                            p.aplica_tratado
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {p.tratado_aplicable}
+                        </span>
+                      </td>
+                      <td className="p-2.5 max-w-[200px] space-y-1">
+                        {Array.isArray(p.noms_tigie) && p.noms_tigie.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {p.noms_tigie.map((nom: string, nIdx: number) => (
+                              <span
+                                key={nIdx}
+                                className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[9px] font-bold"
+                              >
+                                {nom}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {p.alerta_partida ? (
+                          <p className="text-[10px] text-amber-800">{p.alerta_partida}</p>
+                        ) : (
+                          (!p.noms_tigie || p.noms_tigie.length === 0) && (
+                            <span className="text-[10px] text-slate-400">Sin alertas</span>
+                          )
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+
+          {/* SIMULADOR DE CONTRIBUCIONES MULTI-PARTIDA (OPCIONAL) */}
+          {!mostrarSimulador ? (
+            <div className="no-print rounded-xl border border-dashed border-blue-300 bg-blue-50/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-blue-100 text-blue-700">
+                  <Calculator className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-900">
+                    ¿Necesitas estimar impuestos y contribuciones de toda la factura?
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Calcula IGI, DTA, IVA, PRV y el ahorro por preferencias TLC partida por partida.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMostrarSimulador(true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors shadow-xs shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Incluir cálculo de contribuciones</span>
+              </button>
+            </div>
+          ) : (
+            <div className="print-avoid-break rounded-xl border border-blue-200 bg-blue-50/40 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-blue-200/80 pb-3">
+                <div className="flex items-center gap-2">
+                  <Calculator className="w-5 h-5 text-blue-700 shrink-0" />
+                  <h3 className="text-sm font-extrabold text-blue-900 uppercase tracking-wide">
+                    Estimación Consolidada de Contribuciones (Multi-partida)
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMostrarSimulador(false)}
+                  className="no-print inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-rose-700 bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 px-2.5 py-1 rounded-full transition-colors cursor-pointer self-start sm:self-auto"
+                >
+                  <EyeOff className="w-3 h-3" />
+                  <span>Ocultar cálculo</span>
+                </button>
+              </div>
+
+              {/* PARÁMETROS DEL CÁLCULO */}
+              <div className="no-print grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    Tipo de Cambio DOF (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    value={tipoCambio}
+                    onChange={(e) => setTipoCambio(e.target.value)}
+                    className="w-full rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    Incrementables ({resultado.datos_factura?.moneda || 'USD'})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={incrementables}
+                    onChange={(e) => setIncrementables(e.target.value)}
+                    className="w-full rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                    PRV Fijo (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={prvFijo}
+                    onChange={(e) => setPrvFijo(e.target.value)}
+                    className="w-full rounded-lg bg-white border border-slate-300 px-3 py-1.5 text-xs font-mono font-bold text-slate-900 outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div className="pb-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={exentarDtaTlc}
+                      onChange={(e) => setExentarDtaTlc(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Exentar DTA en partidas TLC</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* RESUMEN TRIBUTARIO CONSOLIDADO */}
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-center">
+                <div className="rounded-lg bg-white border border-blue-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">Valor Aduana</div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
+                    ${formatMoney(sumaVaMxn)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-blue-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">IGI Total</div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
+                    ${formatMoney(sumaIgiMxn)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-blue-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">DTA Total</div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
+                    ${formatMoney(sumaDtaMxn)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-blue-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">IVA (16%)</div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
+                    ${formatMoney(sumaIvaMxn)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-blue-100 p-2.5">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">PRV</div>
+                  <div className="text-xs font-mono font-extrabold text-slate-900 mt-0.5">
+                    ${formatMoney(prvNum)}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-blue-900 text-white p-2.5">
+                  <div className="text-[10px] font-bold text-blue-200 uppercase">Total Aduana MXN</div>
+                  <div className="text-xs font-mono font-extrabold mt-0.5">
+                    ${formatMoney(totalContribucionesMxn)}
+                  </div>
+                </div>
+              </div>
+
+              {ahorroTlcMxn > 0 && (
+                <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-emerald-900">
+                    Ahorro estimado por aplicación de Tratado (TLC / T-MEC) frente a Tarifa General:
+                  </span>
+                  <span className="font-mono font-extrabold text-emerald-700">
+                    ${formatMoney(ahorroTlcMxn)} MXN
+                  </span>
+                </div>
+              )}
+
+              {/* DESGLOSE POR PARTIDA */}
+              <div className="overflow-x-auto rounded-lg border border-blue-200 bg-white">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-blue-900 text-white uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2">#</th>
+                      <th className="p-2">Fracción</th>
+                      <th className="p-2 text-right">VA (MXN)</th>
+                      <th className="p-2 text-right">IGI</th>
+                      <th className="p-2 text-right">DTA</th>
+                      <th className="p-2 text-right">IVA 16%</th>
+                      <th className="p-2 text-right">Subtotal MXN</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    {desgloseContribuciones.map((row, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="p-2 font-bold text-slate-500">{row.numero_grupo}</td>
+                        <td className="p-2">
+                          <span className="font-bold text-blue-800">{row.fraccion}</span>{' '}
+                          <span className="font-sans text-[10px] text-slate-500">
+                            ({row.aplica_tratado ? '0% TLC' : `${(row.tasaAplicada * 100).toFixed(0)}%`})
+                          </span>
+                        </td>
+                        <td className="p-2 text-right">${formatEntero(row.vaMxn)}</td>
+                        <td className="p-2 text-right">${formatMoney(row.igiMxn)}</td>
+                        <td className="p-2 text-right">${formatMoney(row.dtaMxn)}</td>
+                        <td className="p-2 text-right">${formatMoney(row.ivaMxn)}</td>
+                        <td className="p-2 text-right font-bold text-slate-900">
+                          ${formatMoney(row.totalPartidaMxn)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* OBSERVACIONES GENERALES */}
           {Array.isArray(resultado.observaciones_generales) &&

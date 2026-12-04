@@ -20,7 +20,9 @@ import {
   Folder,
   FolderPlus,
   Check,
-  Trash2
+  Trash2,
+  FolderOpen,
+  ArrowUpRight
 } from 'lucide-react';
 
 interface AuditorPedimentoProps {
@@ -28,6 +30,7 @@ interface AuditorPedimentoProps {
   limiteAlcanzado: boolean;
   limiteConsultas?: number;
   onPerfilActualizado: (perfil: any) => void;
+  onIrAExpediente?: () => void;
 }
 
 export default function AuditorPedimento({
@@ -35,6 +38,7 @@ export default function AuditorPedimento({
   limiteAlcanzado,
   limiteConsultas,
   onPerfilActualizado,
+  onIrAExpediente,
 }: AuditorPedimentoProps) {
   const [archivoPedimento, setArchivoPedimento] = useState<File | null>(null);
   const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
@@ -257,7 +261,7 @@ export default function AuditorPedimento({
             Escáner y Auditor Preventivo de Pedimentos
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial para cruzar valores, validar fracciones contra la TIGIE 2026 y revisar tu checklist de expediente.
+            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial (PDF, imagen o Excel) para cruzar valores, validar fracciones contra la TIGIE 2026 y revisar tu checklist de expediente.
           </p>
         </div>
 
@@ -310,7 +314,7 @@ export default function AuditorPedimento({
               </button>
             </div>
 
-            {/* CAMPO 2: FACTURA COMERCIAL OPCIONAL */}
+            {/* CAMPO 2: FACTURA COMERCIAL OPCIONAL (PDF, IMAGEN O EXCEL/CSV) */}
             <div className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -319,7 +323,7 @@ export default function AuditorPedimento({
                   </div>
                   <div>
                     <p className="text-xs font-bold text-slate-900">Factura Comercial / COVE (Opcional)</p>
-                    <p className="text-[11px] text-slate-500">Activa el cruce automático de valor e Incoterm</p>
+                    <p className="text-[11px] text-slate-500">PDF, Excel (.xlsx/.xls/.csv) o imagen</p>
                   </div>
                 </div>
                 {archivoFactura && (
@@ -340,7 +344,7 @@ export default function AuditorPedimento({
               <input
                 ref={facturaInputRef}
                 type="file"
-                accept=".pdf,image/jpeg,image/png,image/webp"
+                accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
                 onChange={(e) => setArchivoFactura(e.target.files?.[0] || null)}
                 className="hidden"
               />
@@ -352,7 +356,7 @@ export default function AuditorPedimento({
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {archivoFactura ? archivoFactura.name : 'Adjuntar Factura / COVE para cruzar'}
+                  {archivoFactura ? archivoFactura.name : 'Adjuntar Factura (PDF / Excel) para cruzar'}
                 </span>
               </button>
             </div>
@@ -698,10 +702,24 @@ export default function AuditorPedimento({
           {/* CHECKLIST DE EXPEDIENTE ELECTRÓNICO (ART. 59 LA) */}
           {Array.isArray(reporte.checklist_expediente) && reporte.checklist_expediente.length > 0 && (
             <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
-                <ClipboardCheck className="w-4 h-4 text-blue-600" />
-                Checklist de Expediente Electrónico (Art. 59 Ley Aduanera)
-              </h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                  <ClipboardCheck className="w-4 h-4 text-blue-600" />
+                  Checklist de Expediente Electrónico (Art. 59 Ley Aduanera)
+                </h3>
+                {onIrAExpediente && (
+                  <button
+                    type="button"
+                    onClick={onIrAExpediente}
+                    className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer self-start sm:self-auto"
+                    title="Abrir el módulo de Expediente Art. 59 para subir los soportes faltantes"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Completar en Expediente Art. 59</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
               <div className="divide-y divide-slate-200/70">
                 {reporte.checklist_expediente.map((item: any, idx: number) => {
                   const est = String(item.estado || '').toLowerCase();

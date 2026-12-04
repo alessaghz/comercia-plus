@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
+import * as XLSX from 'xlsx';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -132,6 +133,35 @@ function aNumero(valor: any): number {
   return 0;
 }
 
+function esArchivoExcelOCsv(file: File): boolean {
+  const nombre = file.name.toLowerCase();
+  const tipo = (file.type || '').toLowerCase();
+  return (
+    nombre.endsWith('.xlsx') ||
+    nombre.endsWith('.xls') ||
+    nombre.endsWith('.csv') ||
+    tipo.includes('spreadsheetml') ||
+    tipo.includes('ms-excel') ||
+    tipo === 'text/csv'
+  );
+}
+
+function extraerTextoExcel(buffer: Buffer, nombreArchivo: string): string {
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const partes: string[] = [`ARCHIVO EXCEL/CSV DE FACTURA COMERCIAL (${nombreArchivo}):`];
+
+  for (const sheetName of workbook.SheetNames.slice(0, 5)) {
+    const hoja = workbook.Sheets[sheetName];
+    if (!hoja) continue;
+    const csv = XLSX.utils.sheet_to_csv(hoja, { blankrows: false });
+    if (csv.trim()) {
+      partes.push(`--- Hoja: ${sheetName} ---\n${csv.slice(0, 35000)}`);
+    }
+  }
+
+  return partes.join('\n\n');
+}
+
 export async function GET(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -246,7 +276,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // Límite preventivo compatible con Vercel Serverless (4.5 MB máx. por petición)
     const pesoTotal = archivoPedimento.size + (archivoFactura?.size || 0);
     if (pesoTotal > 4.2 * 1024 * 1024) {
       return NextResponse.json(
@@ -269,16 +298,22 @@ export async function POST(request: Request) {
     if (archivoFactura && archivoFactura.size > 0) {
       tieneFactura = true;
       const facturaBuffer = Buffer.from(await archivoFactura.arrayBuffer());
-      contenidos.push({
-        inlineData: {
-          data: facturaBuffer.toString('base64'),
-          mimeType: archivoFactura.type || 'application/pdf',
-        },
-      });
+
+      if (esArchivoExcelOCsv(archivoFactura)) {
+        const textoExcel = extraerTextoExcel(facturaBuffer, archivoFactura.name);
+        contenidos.push(textoExcel);
+      } else {
+        contenidos.push({
+          inlineData: {
+            data: facturaBuffer.toString('base64'),
+            mimeType: archivoFactura.type || 'application/pdf',
+          },
+        });
+      }
     }
 
     const promptUsuario = tieneFactura
-      ? 'Analiza el PEDIMENTO adjunto (primer archivo) y crúzalo contra la FACTURA COMERCIAL / COVE adjunta (segundo archivo). Extrae los datos, detecta discrepancias, errores de captura o campos faltantes, y genera el checklist de expediente.'
+      ? 'Analiza el PEDIMENTO adjunto (primer archivo) y haz un cruce exhaustivo contra la FACTURA COMERCIAL / COVE adjunta (segundo documento, en PDF/imagen o tabla Excel/CSV). Compara: 1) Número de factura/COVE y proveedor/importador, 2) Incoterm y moneda, 3) Valor comercial/total y conversión a Valor en Aduana e incrementables, 4) Partida por partida / SKU / cantidades / unidades de medida y descripciones. Registra cada discrepancia en "cruce_factura.diferencias_detectadas" y como hallazgo en "hallazgos". Genera también el checklist de expediente.'
       : 'Analiza el PEDIMENTO adjunto. Extrae sus datos principales, partidas y contribuciones, detecta posibles errores, omisiones o riesgos de multa por datos inexactos (Art. 184/185 LA), y genera el checklist de expediente electrónico (Art. 59 LA).';
 
     contenidos.push(promptUsuario);
@@ -292,12 +327,16 @@ REGLAS ESTRICTAS:
 1. Si un campo no es legible o no aparece en el documento, coloca null o "No visible" — NUNCA inventes números ni RFCs.
 2. Extrae hasta las 15 partidas principales del pedimento. En cada fracción devuelve 8 dígitos (XXXX.XX.XX) y el NICO de 2 dígitos.
 3. En "hallazgos" clasifica cada observación por severidad:
-  - "Critico": Errores graves que detonan multa o PAMA (ej. discrepancia de valor/incoterm contra factura, fracción inválida, omisión de permiso/NOM evidente, falta de e-documents obligatorios).
-  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA) o campos por validar (ej. incrementables en cero con incoterm EXW/FOB, falta de acuse de valor/MVE, identificadores por confirmar).
+  - "Critico": Errores graves que detonan multa o PAMA (ej. discrepancia de valor/incoterm/cantidad/SKU contra factura, fracción inválida, omisión de permiso/NOM evidente, falta de e-documents obligatorios).
+  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA) o campos por validar (ej. incrementables en cero con incoterm EXW/FOB, falta de acuse de valor/MVE, identificadores por confirmar, diferencias menores de redondeo o unidad de medida entre factura y pedimento).
   - "OK": Puntos importantes que sí están bien capturados y consistentes.
 3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (ej. T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es un error crítico ni omisión de contribuciones. En ese caso, clasifícalo como "OK" (o "Advertencia" menor solo si falta confirmar la certificación de origen en expediente).
-4. En "checklist_expediente" evalúa los documentos clave del Art. 59 de la Ley Aduanera (Pedimento validado/pagado, Factura Comercial / COVE, Documento de Transporte BL/AWB/Carta Porte, Manifestación de Valor Electrónica MVE, Certificado de Origen si aplica tratado, Cumplimiento de NOMs/RRNAs, Comprobante de pago/transferencia). Indica si aparece referenciado en el pedimento ("Presente" si se adjuntó o aparece su e-document/COVE claramente, "Por Verificar" si solo se menciona o requiere acuse adicional, "Faltante" si no hay rastro).
-5. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
+4. CRUCE PEDIMENTO VS. FACTURA COMERCIAL (cuando se adjunta factura):
+  - Pon "cruce_factura.realizado": true.
+  - Verifica: (a) monto total / valor comercial en moneda de factura y su equivalencia en pedimento, (b) Incoterm declarado vs. facturado, (c) moneda (USD, MXN, EUR, etc.), (d) número de factura/COVE y proveedor/importador, y (e) partidas, SKUs/estilos, cantidades y unidades de medida.
+  - Si hay diferencias (por ejemplo, partidas faltantes o sobrantes en pedimento, cantidades distintas, precios unitarios o totales distintos, distinto Incoterm, distinta moneda o falta de incrementables por el Incoterm), márcalo en false en el campo correspondiente, agrégalas en "cruce_factura.diferencias_detectadas" y genera también un hallazgo en "hallazgos".
+5. En "checklist_expediente" evalúa los documentos clave del Art. 59 de la Ley Aduanera (Pedimento validado/pagado, Factura Comercial / COVE, Documento de Transporte BL/AWB/Carta Porte, Manifestación de Valor Electrónica MVE, Certificado de Origen si aplica tratado, Cumplimiento de NOMs/RRNAs, Comprobante de pago/transferencia). Indica si aparece referenciado en el pedimento ("Presente" si se adjuntó o aparece su e-document/COVE claramente, "Por Verificar" si solo se menciona o requiere acuse adicional, "Faltante" si no hay rastro).
+6. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
 {
   "resumen_ejecutivo": "Diagnóstico general en 2 o 3 líneas sobre la salud del pedimento.",
   "estatus_general": "Aprobado | Con Observaciones | Riesgo Alto",
@@ -505,9 +544,28 @@ REGLAS ESTRICTAS:
       ...(Array.isArray(auditoria?.hallazgos) ? auditoria.hallazgos : []),
     ];
 
+    const cruceFacturaNormalizado = tieneFactura
+      ? {
+          realizado: true,
+          coincide_valor: auditoria?.cruce_factura?.coincide_valor ?? null,
+          coincide_incoterm: auditoria?.cruce_factura?.coincide_incoterm ?? null,
+          coincide_moneda: auditoria?.cruce_factura?.coincide_moneda ?? null,
+          diferencias_detectadas: Array.isArray(auditoria?.cruce_factura?.diferencias_detectadas)
+            ? auditoria.cruce_factura.diferencias_detectadas
+            : [],
+        }
+      : {
+          realizado: false,
+          coincide_valor: null,
+          coincide_incoterm: null,
+          coincide_moneda: null,
+          diferencias_detectadas: [],
+        };
+
     const reporteCompleto: any = {
       ...auditoria,
       partidas: partidasVerificadas,
+      cruce_factura: cruceFacturaNormalizado,
       hallazgos: hallazgosCombinados,
       carpeta: carpetaLimpia,
       archivos_analizados: {
