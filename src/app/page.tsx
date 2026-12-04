@@ -1138,12 +1138,12 @@ export default function Home() {
                     <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                         <div className="flex items-center gap-2 flex-wrap">
-                          {/* ADJUNTO 1: FICHA TÉCNICA / FOTO */}
+                          {/* ADJUNTO 1: FICHA TÉCNICA / FOTO / EXCEL */}
                           <div className="inline-flex items-center gap-1">
                             <input
                               ref={fileInputRef}
                               type="file"
-                              accept=".pdf,image/jpeg,image/png,image/webp"
+                              accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
                               onChange={(e) => setArchivo(e.target.files?.[0] || null)}
                               className="hidden"
                             />
@@ -1158,7 +1158,7 @@ export default function Home() {
                             >
                               <Paperclip className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                               <span className="truncate max-w-[200px]">
-                                {archivo ? archivo.name : 'Ficha Técnica (PDF) o Foto'}
+                                {archivo ? archivo.name : 'Ficha Técnica (PDF / Excel) o Foto'}
                               </span>
                             </button>
                             {archivo && (
@@ -1181,7 +1181,7 @@ export default function Home() {
                             <input
                               ref={cooInputRef}
                               type="file"
-                              accept=".pdf,image/jpeg,image/png,image/webp"
+                              accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
                               onChange={(e) => setCertificadoOrigen(e.target.files?.[0] || null)}
                               className="hidden"
                             />

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
+import * as XLSX from 'xlsx';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -159,6 +160,35 @@ function aNumero(val: any): number {
   return 0;
 }
 
+function esArchivoExcelOCsv(file: File): boolean {
+  const nombre = file.name.toLowerCase();
+  const tipo = (file.type || '').toLowerCase();
+  return (
+    nombre.endsWith('.xlsx') ||
+    nombre.endsWith('.xls') ||
+    nombre.endsWith('.csv') ||
+    tipo.includes('spreadsheetml') ||
+    tipo.includes('ms-excel') ||
+    tipo === 'text/csv'
+  );
+}
+
+function extraerTextoExcel(buffer: Buffer, nombreArchivo: string, etiqueta: string): string {
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const partes: string[] = [`ARCHIVO EXCEL/CSV DE ${etiqueta} (${nombreArchivo}):`];
+
+  for (const sheetName of workbook.SheetNames.slice(0, 5)) {
+    const hoja = workbook.Sheets[sheetName];
+    if (!hoja) continue;
+    const csv = XLSX.utils.sheet_to_csv(hoja, { blankrows: false });
+    if (csv.trim()) {
+      partes.push(`--- Hoja: ${sheetName} ---\n${csv.slice(0, 35000)}`);
+    }
+  }
+
+  return partes.join('\n\n');
+}
+
 export async function POST(request: Request) {
   try {
     const user = await obtenerUsuarioAutenticado(request);
@@ -182,20 +212,28 @@ export async function POST(request: Request) {
     }
 
     const formData = await request.formData();
-    const archivoFactura = formData.get('factura') as File | null;
-    const archivoCoo = formData.get('certificadoOrigen') as File | null;
+    const archivosFactura = formData
+      .getAll('factura')
+      .filter((item): item is File => item instanceof File && item.size > 0);
+    const archivosCoo = formData
+      .getAll('certificadoOrigen')
+      .filter((item): item is File => item instanceof File && item.size > 0);
+
     const carpetaRaw = (formData.get('carpeta') as string) || '';
     const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
     const notas = ((formData.get('notas') as string) || '').trim();
 
-    if (!archivoFactura || archivoFactura.size === 0) {
+    if (archivosFactura.length === 0) {
       return NextResponse.json(
-        { error: 'Por favor adjunta la Factura Comercial (PDF o imagen) para clasificar sus partidas.' },
+        { error: 'Adjunta al menos una Factura Comercial (PDF, Excel o imagen) para clasificar sus partidas.' },
         { status: 400 }
       );
     }
 
-    const pesoTotal = archivoFactura.size + (archivoCoo?.size || 0);
+    const pesoTotal =
+      archivosFactura.reduce((acc, f) => acc + f.size, 0) +
+      archivosCoo.reduce((acc, f) => acc + f.size, 0);
+
     if (pesoTotal > 4.2 * 1024 * 1024) {
       return NextResponse.json(
         { error: 'Los archivos superan 4.2 MB en conjunto. Comprime el PDF antes de subirlo.' },
@@ -203,54 +241,59 @@ export async function POST(request: Request) {
       );
     }
 
-    const facturaBuffer = Buffer.from(await archivoFactura.arrayBuffer());
     const contenidos: any[] = [
-      'FACTURA COMERCIAL A CLASIFICAR (puede estar en español, inglés, chino u otro idioma):',
-      {
-        inlineData: {
-          data: facturaBuffer.toString('base64'),
-          mimeType: archivoFactura.type || 'application/pdf',
-        },
-      },
+      'FACTURA(S) COMERCIAL(ES) A CLASIFICAR (puede venir en cualquier idioma y en PDF, imagen o Excel/CSV):',
     ];
 
-    if (archivoCoo && archivoCoo.size > 0) {
-      const cooBuffer = Buffer.from(await archivoCoo.arrayBuffer());
-      contenidos.push('CERTIFICADO DE ORIGEN (C.O.O.) ADJUNTO PARA VALIDAR PREFERENCIAS POR PARTIDA:');
-      contenidos.push({
-        inlineData: {
-          data: cooBuffer.toString('base64'),
-          mimeType: archivoCoo.type || 'application/pdf',
-        },
-      });
+    for (const file of archivosFactura) {
+      const buf = Buffer.from(await file.arrayBuffer());
+      if (esArchivoExcelOCsv(file)) {
+        contenidos.push(extraerTextoExcel(buf, file.name, 'FACTURA COMERCIAL'));
+      } else {
+        contenidos.push({
+          inlineData: {
+            data: buf.toString('base64'),
+            mimeType: file.type || 'application/pdf',
+          },
+        });
+      }
     }
 
-    const contextoNotas = notas ? `\nNotas adicionales del importador: "${notas}"` : '';
+    if (archivosCoo.length > 0) {
+      contenidos.push('CERTIFICADO(S) DE ORIGEN (C.O.O.) ADJUNTO(S) PARA VALIDAR PREFERENCIAS POR PARTIDA:');
+      for (const cooFile of archivosCoo) {
+        const cooBuf = Buffer.from(await cooFile.arrayBuffer());
+        if (esArchivoExcelOCsv(cooFile)) {
+          contenidos.push(extraerTextoExcel(cooBuf, cooFile.name, 'CERTIFICADO DE ORIGEN'));
+        } else {
+          contenidos.push({
+            inlineData: {
+              data: cooBuf.toString('base64'),
+              mimeType: cooFile.type || 'application/pdf',
+            },
+          });
+        }
+      }
+    }
+
+    const contextoNotas = notas ? `\nNotas: "${notas}"` : '';
     contenidos.push(
-      `Clasifica todas las mercancías de la factura comercial para importación en México (LIGIE / TIGIE 2026), agrupando artículos homogéneos y cruzando el país de origen contra el Certificado de Origen si existe.${contextoNotas}`
+      `Clasifica todas las mercancías para importación en México (LIGIE / TIGIE 2026), agrupando artículos homogéneos con mismo origen/fracción y cruzando contra C.O.O. si existe.${contextoNotas}`
     );
 
     const systemInstruction = `
-Eres un Perito Clasificador Aduanal mexicano experto en la LIGIE / TIGIE 2026 (7ma Enmienda) y Tratados Comerciales de México (T-MEC, TLCUEM, AAE México-Japón, TIPAT, Alianza del Pacífico).
+Perito clasificador aduanal experto en LIGIE / TIGIE 2026 y Tratados Comerciales de México (T-MEC, TLCUEM, CPTPP, Alianza del Pacífico, etc.).
 
-Tu tarea es analizar la FACTURA COMERCIAL adjunta (y el Certificado de Origen si fue adjuntado o viene incluido dentro del mismo PDF) y generar una Pre-Clasificación Arancelaria Multi-Partida lista para revisión aduanal.
+REGLAS:
+1. Traduce internamente cualquier idioma (EN, ZH, JA, KO, DE, IT, etc.) y responde TODO en español técnico aduanero mexicano, conservando SKUs/estilos. Indica "idioma_detectado".
+2. Agrupa en una partida renglones de igual naturaleza, fracción LIGIE y país de origen (sumando cantidad y valor). NUNCA mezcles distinto país de origen en el mismo grupo. Máx. 25 grupos cubriendo el 100% del valor.
+3. Asigna fracción mexicana ("XXXX.XX.XX") y NICO ("XX") de TIGIE 2026; no copies ciegamente HTS extranjeros.
+4. C.O.O. / Tratados: Marca "aplica_tratado": true solo si el origen y SKU/HTS están cubiertos en un C.O.O. vigente. En T-MEC, el Blanket Period aplica a la fecha de entrada a México (pedimento): si la factura es ligeramente anterior por tránsito, pon "aplica_tratado": true y anota verificar fecha de entrada en "alerta_partida". Sin TLC vigente o sin cobertura en C.O.O. (ej. CN), pon "aplica_tratado": false y "tratado_aplicable": "Tarifa General".
+5. Sé conciso y directo (1 línea por sustento/alerta).
 
-REGLAS ESTRICTAS:
-1. SOPORTE MULTILINGÜE: Si la factura viene en inglés, chino (simplificado/tradicional), japonés, coreano, alemán o italiano, interprétala con precisión técnica y entrega TODAS las descripciones, sustentos y alertas en español técnico aduanero mexicano, conservando SKUs/estilos originales. Reporta el idioma en "idioma_detectado".
-2. AGRUPACIÓN INTELIGENTE (NO REPETIR RENGLONES IDÉNTICOS):
-   - Agrupa en una sola partida de clasificación los renglones que compartan la misma naturaleza merceológica, fracción LIGIE y mismo país de origen (ej. varios colores de la misma tela 100% lana virgen origen US van en 1 partida sumando cantidades y valor; varias tallas de etiquetas tejidas de poliéster origen CN van en 1 partida).
-   - NUNCA mezcles en el mismo grupo mercancías con distinto país de origen (ej. etiquetas origen US y etiquetas origen CN DEBEN ir en partidas separadas para distinguir T-MEC vs. tarifa general).
-   - Máximo 25 grupos de clasificación cubriendo el 100% del valor facturado.
-3. CLASIFICACIÓN LIGIE MÉXICO (8 DÍGITOS + NICO 2 DÍGITOS):
-   - Asigna la fracción mexicana exacta de la TIGIE 2026 ("XXXX.XX.XX") y NICO ("XX"), NO copies ciegamente códigos HTS estadounidenses o chinos si difieren en los últimos 2 dígitos de México.
-4. CRUCE DE ORIGEN Y TRATADOS (C.O.O.):
-   - Revisa tanto el archivo C.O.O. adjunto como posibles páginas de Certificación de Origen dentro del PDF de la factura.
-   - - Marca "aplica_tratado": true y "tratado_aplicable": "T-MEC (0%)" (o el tratado correspondiente) cuando el país de origen, descripción y código HTS del grupo estén amparados en un C.O.O. adjunto.
-   - CRITERIO DE FECHAS T-MEC (BLANKET PERIOD): En T-MEC, el periodo global (Blanket Period) cubre la fecha de importación/entrada a México (pedimento), NO necesariamente la fecha de factura o embarque en origen. Si la fecha de factura es unos días anterior al inicio del Blanket Period (por tiempo de tránsito hacia frontera), SÍ marca "aplica_tratado": true para las partidas cubiertas y solo agrega una nota breve en "alerta_partida" indicando verificar que la fecha de entrada en pedimento caiga dentro del Blanket Period. Solo marca "aplica_tratado": false si el SKU/HTS NO aparece listado en el C.O.O. (ej. INT00020) o si el país de origen no tiene TLC (ej. CN, JP).
-   - Para mercancías origen China (CN) u otros países sin TLC con México, "aplica_tratado" DEBE ser false y "tratado_aplicable": "Tarifa General".
-5. Responde ÚNICAMENTE con JSON válido (sin markdown):
+Responde ÚNICAMENTE con JSON válido:
 {
-  "idioma_detectado": "Inglés | Chino | Español | Japonés | etc.",
+  "idioma_detectado": "Inglés | Chino | Español | etc.",
   "datos_factura": {
     "numero_factura": "",
     "fecha_factura": "",
@@ -263,33 +306,31 @@ REGLAS ESTRICTAS:
   },
   "analisis_coo": {
     "presente": false,
-    "tratado_detectado": "T-MEC (USMCA) | TLCUEM | No adjunto | etc.",
+    "tratado_detectado": "",
     "vigencia": "",
-    "estatus_validez": "Válido | Revisar | No adjunto",
+    "estatus_validez": "",
     "observaciones": ""
   },
   "partidas": [
     {
       "numero_grupo": 1,
-      "skus_incluidos": "Ej. D1L00539, D1L00802 (5 estilos)",
-      "descripcion_es": "Descripción técnica clara en español (material, composición, uso)",
-      "pais_origen": "US | CN | JP | DE | etc.",
+      "skus_incluidos": "",
+      "descripcion_es": "",
+      "pais_origen": "US | CN | etc.",
       "cantidad_total": 0,
       "unidad_comercial": "YD | EA | PCS | KG | etc.",
       "valor_total": 0,
-      "hts_origen": "EXACTAMENTE UN SOLO código HTS de la factura (PROHIBIDO usar '/' o listar 2 códigos; si hay otro HTS, crea otra fila en partidas)",
+      "hts_origen": "UN SOLO código HTS (sin '/')",
       "fraccion_sugerida": "XXXX.XX.XX",
       "nico_sugerido": "00",
-      "sustento_breve": "RGI / Nota aplicable en 1 línea",
+      "sustento_breve": "",
       "confianza": "Alto | Medio | Bajo",
       "aplica_tratado": false,
-      "tratado_aplicable": "Etiqueta corta (máx. 3 palabras): T-MEC (0%) | T-MEC (Revisar C.O.O.) | Tarifa General",
-      "alerta_partida": "Alerta breve (ej. Padrón Textil, NOM-004, convertir YD a M2) o cadena vacía"
+      "tratado_aplicable": "T-MEC (0%) | Tarifa General",
+      "alerta_partida": ""
     }
   ],
-  "observaciones_generales": [
-    "Observación clave 1 sobre la factura (ej. falta Incoterm, conversiones UMT, partidas chinas sujetas a IGI general)"
-  ]
+  "observaciones_generales": []
 }
 `;
 
@@ -325,7 +366,6 @@ REGLAS ESTRICTAS:
       }
     }
 
-    // Respaldo por subpartida (6 dígitos) para las que no coincidieron exacto en 8 dígitos
     const subpartidasFaltantes = Array.from(
       new Set(
         fracciones8
@@ -424,6 +464,9 @@ REGLAS ESTRICTAS:
     const totalCalculado = partidasEnriquecidas.reduce((acc, p) => acc + p.valor_total, 0);
     const totalFactura = aNumero(datosFactura.total_factura) || Number(totalCalculado.toFixed(2));
 
+    const nombresFacturas = archivosFactura.map((f) => f.name).join(', ');
+    const nombresCoos = archivosCoo.map((f) => f.name).join(', ');
+
     const payloadCompleto: any = {
       tipo_dictamen: 'factura_multipartida',
       idioma_detectado: String(iaData?.idioma_detectado || 'Español').trim(),
@@ -439,7 +482,7 @@ REGLAS ESTRICTAS:
         total_renglones_originales: aNumero(datosFactura.total_renglones_originales) || partidasEnriquecidas.length,
       },
       analisis_coo: iaData?.analisis_coo || {
-        presente: Boolean(archivoCoo),
+        presente: archivosCoo.length > 0,
         tratado_detectado: 'No adjunto',
         vigencia: '',
         estatus_validez: 'No adjunto',
@@ -458,17 +501,16 @@ REGLAS ESTRICTAS:
         ? iaData.observaciones_generales.filter((o: any) => typeof o === 'string' && o.trim() !== '')
         : [],
       archivos_analizados: {
-        factura: archivoFactura.name,
-        certificado_origen: archivoCoo?.name || null,
+        factura: nombresFacturas,
+        certificado_origen: nombresCoos || null,
       },
     };
 
-    // Guardar en historial_clasificaciones (sin migraciones SQL adicionales)
     const numFact = payloadCompleto.datos_factura.numero_factura;
     const prov = payloadCompleto.datos_factura.proveedor;
     const archivosEtiqueta = [
-      archivoFactura.name,
-      archivoCoo ? `C.O.O.: ${archivoCoo.name}` : null,
+      nombresFacturas,
+      nombresCoos ? `C.O.O.: ${nombresCoos}` : null,
     ]
       .filter(Boolean)
       .join(' + ');
@@ -498,7 +540,6 @@ REGLAS ESTRICTAS:
       payloadCompleto.id = insertado.id;
     }
 
-    // Descontar 1 consulta al usuario
     const nuevasUsadas = (perfil.consultas_usadas || 0) + 1;
     await supabase
       .from('perfiles_usuario')

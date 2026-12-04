@@ -112,12 +112,12 @@ export default function ClasificadorFactura({
   const handleClasificarFactura = async (e: React.FormEvent) => {
     e.preventDefault();
     if (archivosFactura.length === 0) {
-      setError('Adjunta al menos una Factura Comercial (PDF o imagen) para iniciar la pre-clasificación.');
+      setError('Adjunta al menos una Factura Comercial (PDF, Excel o imagen) para iniciar la pre-clasificación.');
       return;
     }
 
     if (excedePeso) {
-      setError('Los archivos superan 4.2 MB en conjunto. Comprime los PDF antes de subirlos.');
+      setError('Los archivos superan 4.2 MB en conjunto. Comprime los archivos antes de subirlos.');
       return;
     }
 
@@ -305,7 +305,7 @@ export default function ClasificadorFactura({
               ref={facturaInputRef}
               type="file"
               multiple
-              accept=".pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
               onChange={(e) => {
                 agregarArchivos(e.target.files, archivosFactura, setArchivosFactura);
                 e.target.value = '';
@@ -324,7 +324,7 @@ export default function ClasificadorFactura({
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     {archivosFactura.length === 0
-                      ? 'Sube uno o varios PDF/fotos de la orden (ES / EN / ZH)'
+                      ? 'Sube uno o varios PDF, Excel o fotos de la orden (ES / EN / ZH)'
                       : `${archivosFactura.length} archivo(s) · Clic para agregar otra factura`}
                   </p>
                 </div>
@@ -376,7 +376,7 @@ export default function ClasificadorFactura({
               ref={cooInputRef}
               type="file"
               multiple
-              accept=".pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
               onChange={(e) => {
                 agregarArchivos(e.target.files, archivosCoo, setArchivosCoo);
                 e.target.value = '';
