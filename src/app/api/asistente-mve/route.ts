@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
+import * as XLSX from 'xlsx';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -130,6 +131,35 @@ function aNumero(val: any): number {
     return Number.isNaN(num) ? 0 : num;
   }
   return 0;
+}
+
+function esArchivoExcelOCsv(file: File): boolean {
+  const nombre = file.name.toLowerCase();
+  const tipo = (file.type || '').toLowerCase();
+  return (
+    nombre.endsWith('.xlsx') ||
+    nombre.endsWith('.xls') ||
+    nombre.endsWith('.csv') ||
+    tipo.includes('spreadsheetml') ||
+    tipo.includes('ms-excel') ||
+    tipo === 'text/csv'
+  );
+}
+
+function extraerTextoExcel(buffer: Buffer, nombreArchivo: string, etiqueta: string): string {
+  const workbook = XLSX.read(buffer, { type: 'buffer' });
+  const partes: string[] = [`ARCHIVO EXCEL/CSV DE ${etiqueta} (${nombreArchivo}):`];
+
+  for (const sheetName of workbook.SheetNames.slice(0, 5)) {
+    const hoja = workbook.Sheets[sheetName];
+    if (!hoja) continue;
+    const csv = XLSX.utils.sheet_to_csv(hoja, { blankrows: false });
+    if (csv.trim()) {
+      partes.push(`--- Hoja: ${sheetName} ---\n${csv.slice(0, 35000)}`);
+    }
+  }
+
+  return partes.join('\n\n');
 }
 
 function calcularResumenMVE(mve: any, tcFallback = 19.5) {
@@ -364,7 +394,7 @@ export async function POST(request: Request) {
 
     if (!archivoFactura || archivoFactura.size === 0) {
       return NextResponse.json(
-        { error: 'Por favor adjunta la Factura Comercial o COVE (PDF o imagen) para pre-llenar la MVE.' },
+        { error: 'Por favor adjunta la Factura Comercial o COVE (PDF, Excel o imagen) para pre-llenar la MVE.' },
         { status: 400 }
       );
     }
@@ -372,7 +402,7 @@ export async function POST(request: Request) {
     const pesoTotal = archivoFactura.size + (archivoTransporte?.size || 0);
     if (pesoTotal > 4.2 * 1024 * 1024) {
       return NextResponse.json(
-        { error: 'Los archivos superan 4 MB en conjunto. Comprime el PDF o sube las páginas principales.' },
+        { error: 'Los archivos superan 4 MB en conjunto. Comprime el archivo o sube las páginas principales.' },
         { status: 413 }
       );
     }
@@ -388,26 +418,43 @@ export async function POST(request: Request) {
       tcDof = aNumero(paramTc?.valor) || 19.5;
     }
 
+    const contenidos: any[] = [];
     const facturaBuffer = Buffer.from(await archivoFactura.arrayBuffer());
-    const contenidos: any[] = [
-      {
+
+    if (esArchivoExcelOCsv(archivoFactura)) {
+      contenidos.push(
+        extraerTextoExcel(facturaBuffer, archivoFactura.name, 'FACTURA COMERCIAL / COVE')
+      );
+    } else {
+      contenidos.push({
         inlineData: {
           data: facturaBuffer.toString('base64'),
           mimeType: archivoFactura.type || 'application/pdf',
         },
-      },
-    ];
+      });
+    }
 
     let tieneTransporte = false;
     if (archivoTransporte && archivoTransporte.size > 0) {
       tieneTransporte = true;
       const transpBuffer = Buffer.from(await archivoTransporte.arrayBuffer());
-      contenidos.push({
-        inlineData: {
-          data: transpBuffer.toString('base64'),
-          mimeType: archivoTransporte.type || 'application/pdf',
-        },
-      });
+
+      if (esArchivoExcelOCsv(archivoTransporte)) {
+        contenidos.push(
+          extraerTextoExcel(
+            transpBuffer,
+            archivoTransporte.name,
+            'DOCUMENTO DE TRANSPORTE / FLETE / SEGURO'
+          )
+        );
+      } else {
+        contenidos.push({
+          inlineData: {
+            data: transpBuffer.toString('base64'),
+            mimeType: archivoTransporte.type || 'application/pdf',
+          },
+        });
+      }
     }
 
     const contextoNotas = notasUsuario
@@ -415,8 +462,8 @@ export async function POST(request: Request) {
       : '';
 
     const promptUsuario = tieneTransporte
-      ? `Analiza la FACTURA COMERCIAL (primer archivo) y el DOCUMENTO DE TRANSPORTE / FLETE / SEGURO (segundo archivo) para pre-llenar la Manifestación de Valor Electrónica (MVE) ante VUCEM.${contextoNotas}`
-      : `Analiza la FACTURA COMERCIAL adjunta para pre-llenar la Manifestación de Valor Electrónica (MVE) ante VUCEM.${contextoNotas}`;
+      ? `Analiza la FACTURA COMERCIAL (primer documento, en PDF/imagen o tabla Excel/CSV) y el DOCUMENTO DE TRANSPORTE / FLETE / SEGURO (segundo documento, en PDF/imagen o tabla Excel/CSV) para pre-llenar la Manifestación de Valor Electrónica (MVE) ante VUCEM.${contextoNotas}`
+      : `Analiza la FACTURA COMERCIAL adjunta (en PDF/imagen o tabla Excel/CSV) para pre-llenar la Manifestación de Valor Electrónica (MVE) ante VUCEM.${contextoNotas}`;
 
     contenidos.push(promptUsuario);
 

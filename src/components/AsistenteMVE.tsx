@@ -33,6 +33,9 @@ interface AsistenteMVEProps {
   onPerfilActualizado: (perfil: any) => void;
 }
 
+const ACCEPT_EXCEL_PDF_IMG =
+  '.pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp';
+
 const crearPlantillaVacia = (tcInicial: number, carpeta?: string) => ({
   carpeta: carpeta?.trim() || null,
   datos_generales: {
@@ -173,7 +176,7 @@ export default function AsistenteMVE({
   const handleGenerarMVE = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!archivoFactura) {
-      setError('Por favor adjunta la Factura Comercial o COVE (PDF o imagen) para extraer los datos.');
+      setError('Por favor adjunta la Factura Comercial o COVE (PDF, Excel o imagen) para extraer los datos.');
       return;
     }
 
@@ -409,7 +412,7 @@ export default function AsistenteMVE({
               Asistente Pre-llenador de Manifestación de Valor Electrónica (MVE)
             </h1>
             <p className="text-sm text-slate-500 mt-1">
-              Sube tu factura comercial y opcionalmente la guía/factura de flete para pre-llenar los campos de VUCEM, calcular Art. 65/66 LA y validar consistencia con tu Incoterm.
+              Sube tu factura comercial (PDF, Excel o imagen) y opcionalmente la guía/factura de flete para pre-llenar los campos de VUCEM, calcular Art. 65/66 LA y validar consistencia con tu Incoterm.
             </p>
           </div>
           <button
@@ -434,7 +437,7 @@ export default function AsistenteMVE({
                   </div>
                   <div>
                     <p className="text-xs font-bold text-slate-900">Factura Comercial / COVE *</p>
-                    <p className="text-[11px] text-slate-500">PDF, JPG, PNG o WebP (máx. 4 MB)</p>
+                    <p className="text-[11px] text-slate-500">PDF, Excel (.xlsx/.xls/.csv) o imagen (máx. 4 MB)</p>
                   </div>
                 </div>
                 {archivoFactura && (
@@ -454,7 +457,7 @@ export default function AsistenteMVE({
               <input
                 ref={facturaInputRef}
                 type="file"
-                accept=".pdf,image/jpeg,image/png,image/webp"
+                accept={ACCEPT_EXCEL_PDF_IMG}
                 onChange={(e) => setArchivoFactura(e.target.files?.[0] || null)}
                 className="hidden"
               />
@@ -466,7 +469,7 @@ export default function AsistenteMVE({
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {archivoFactura ? archivoFactura.name : 'Seleccionar Factura Comercial'}
+                  {archivoFactura ? archivoFactura.name : 'Seleccionar Factura (PDF / Excel / Imagen)'}
                 </span>
               </button>
             </div>
@@ -480,7 +483,7 @@ export default function AsistenteMVE({
                   </div>
                   <div>
                     <p className="text-xs font-bold text-slate-900">Guía / BL / Factura de Flete (Opcional)</p>
-                    <p className="text-[11px] text-slate-500">Extrae automáticamente flete y seguro Art. 65 LA</p>
+                    <p className="text-[11px] text-slate-500">PDF, Excel (.xlsx/.xls/.csv) o imagen · Extrae flete Art. 65 LA</p>
                   </div>
                 </div>
                 {archivoTransporte && (
@@ -500,7 +503,7 @@ export default function AsistenteMVE({
               <input
                 ref={transporteInputRef}
                 type="file"
-                accept=".pdf,image/jpeg,image/png,image/webp"
+                accept={ACCEPT_EXCEL_PDF_IMG}
                 onChange={(e) => setArchivoTransporte(e.target.files?.[0] || null)}
                 className="hidden"
               />
@@ -512,7 +515,7 @@ export default function AsistenteMVE({
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {archivoTransporte ? archivoTransporte.name : 'Adjuntar Guía / BL / Flete'}
+                  {archivoTransporte ? archivoTransporte.name : 'Adjuntar Guía / BL / Flete (PDF / Excel)'}
                 </span>
               </button>
             </div>
