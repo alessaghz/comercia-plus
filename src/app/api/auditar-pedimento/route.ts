@@ -20,6 +20,14 @@ const MODELOS = Array.from(
 
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Capítulos TIGIE con alta incidencia de Cuotas Compensatorias (ej. China / Asia)
+const CAPITULOS_CUOTA_COMPENSATORIA = new Set([
+  '52', '54', '55', '58', '60', '61', '62', '63', '64', // Textiles, confección y calzado
+  '69', '70', // Cerámica y vidrio
+  '72', '73', '76', // Acero, hierro y aluminio
+  '83', '87', '95', // Herrajes, bicicletas y juguetes
+]);
+
 interface PerfilUsuario {
   id: string;
   email: string | null;
@@ -40,6 +48,20 @@ interface FilaTigie {
     norma_referencia?: string;
     descripcion_cumplimiento?: string;
   }>;
+}
+
+type NivelRiesgo = 'Verde' | 'Amarillo' | 'Rojo';
+
+function normalizarNivel(valor: any): NivelRiesgo {
+  const txt = String(valor || '').toLowerCase();
+  if (txt.includes('rojo') || txt.includes('alto') || txt.includes('crit')) return 'Rojo';
+  if (txt.includes('amarill') || txt.includes('medi') || txt.includes('adv')) return 'Amarillo';
+  return 'Verde';
+}
+
+function elevarNivel(actual: NivelRiesgo, minimo: NivelRiesgo): NivelRiesgo {
+  const peso: Record<NivelRiesgo, number> = { Verde: 0, Amarillo: 1, Rojo: 2 };
+  return peso[minimo] > peso[actual] ? minimo : actual;
 }
 
 async function obtenerUsuarioAutenticado(request: Request) {
@@ -313,13 +335,13 @@ export async function POST(request: Request) {
     }
 
     const promptUsuario = tieneFactura
-      ? 'Analiza el PEDIMENTO adjunto (primer archivo) y haz un cruce exhaustivo contra la FACTURA COMERCIAL / COVE adjunta (segundo documento, en PDF/imagen o tabla Excel/CSV). Compara: 1) Número de factura/COVE y proveedor/importador, 2) Incoterm y moneda, 3) Valor comercial/total y conversión a Valor en Aduana e incrementables, 4) Partida por partida / SKU / cantidades / unidades de medida y descripciones. Registra cada discrepancia en "cruce_factura.diferencias_detectadas" y como hallazgo en "hallazgos". Genera también el checklist de expediente.'
-      : 'Analiza el PEDIMENTO adjunto. Extrae sus datos principales, partidas y contribuciones, detecta posibles errores, omisiones o riesgos de multa por datos inexactos (Art. 184/185 LA), y genera el checklist de expediente electrónico (Art. 59 LA).';
+      ? 'Analiza el PEDIMENTO adjunto (primer archivo) y haz un cruce exhaustivo contra la FACTURA COMERCIAL / COVE adjunta (segundo documento, en PDF/imagen o tabla Excel/CSV). Compara: 1) Número de factura/COVE y proveedor/importador, 2) Incoterm y moneda, 3) Valor comercial/total y conversión a Valor en Aduana e incrementables, 4) Partida por partida / SKU / cantidades / unidades de medida y descripciones. Evalúa también el bloque "riesgo_legal" (Datos Inexactos Anexo 19, Omisión de Contribuciones/Cuotas Compensatorias e Incumplimiento de RRNAs/PAMA) y genera el checklist de expediente.'
+      : 'Analiza el PEDIMENTO adjunto. Extrae sus datos principales, partidas y contribuciones, evalúa el bloque "riesgo_legal" (Datos Inexactos Anexo 19, Omisión de Contribuciones/Cuotas Compensatorias e Incumplimiento de RRNAs/PAMA) y genera el checklist de expediente electrónico (Art. 59 LA).';
 
     contenidos.push(promptUsuario);
 
     const systemInstruction = `
-Eres un Auditor Senior de Comercio Exterior y Glosa Preventiva de Pedimentos en México (Ley Aduanera, Anexo 22 RGCE, Art. 59, 65, 184 y 185 LA).
+Eres un Auditor Senior de Comercio Exterior y Glosa Preventiva de Pedimentos en México (Ley Aduanera, Anexo 19 y Anexo 22 RGCE, Art. 59, 65, 151, 176, 178, 184 y 185 LA).
 
 Tu misión es extraer fielmente los datos del pedimento adjunto (y compararlo contra la factura comercial si fue adjuntada) para entregar una auditoría preventiva clara, ejecutiva y sin inventar cifras.
 
@@ -327,16 +349,19 @@ REGLAS ESTRICTAS:
 1. Si un campo no es legible o no aparece en el documento, coloca null o "No visible" — NUNCA inventes números ni RFCs.
 2. Extrae hasta las 15 partidas principales del pedimento. En cada fracción devuelve 8 dígitos (XXXX.XX.XX) y el NICO de 2 dígitos.
 3. En "hallazgos" clasifica cada observación por severidad:
-  - "Critico": Errores graves que detonan multa o PAMA (ej. discrepancia de valor/incoterm/cantidad/SKU contra factura, fracción inválida, omisión de permiso/NOM evidente, falta de e-documents obligatorios).
-  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA) o campos por validar (ej. incrementables en cero con incoterm EXW/FOB, falta de acuse de valor/MVE, identificadores por confirmar, diferencias menores de redondeo o unidad de medida entre factura y pedimento).
-  - "OK": Puntos importantes que sí están bien capturados y consistentes.
-3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (ej. T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es un error crítico ni omisión de contribuciones. En ese caso, clasifícalo como "OK" (o "Advertencia" menor solo si falta confirmar la certificación de origen en expediente).
+  - "Critico": Errores graves que detonan multa o PAMA (discrepancia de valor/incoterm/cantidad/SKU contra factura, fracción inválida, omisión de permiso/NOM evidente, omisión de impuestos/cuota compensatoria, falta de e-documents obligatorios).
+  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA / Anexo 19) o campos por validar (incrementables en cero con EXW/FOB, falta de MVE, identificadores por confirmar, diferencias menores).
+  - "OK": Puntos importantes bien capturados y consistentes.
+3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es omisión de contribuciones. Clasifícalo como "OK" (o "Advertencia" menor solo si falta confirmar el C.O.O.).
 4. CRUCE PEDIMENTO VS. FACTURA COMERCIAL (cuando se adjunta factura):
   - Pon "cruce_factura.realizado": true.
-  - Verifica: (a) monto total / valor comercial en moneda de factura y su equivalencia en pedimento, (b) Incoterm declarado vs. facturado, (c) moneda (USD, MXN, EUR, etc.), (d) número de factura/COVE y proveedor/importador, y (e) partidas, SKUs/estilos, cantidades y unidades de medida.
-  - Si hay diferencias (por ejemplo, partidas faltantes o sobrantes en pedimento, cantidades distintas, precios unitarios o totales distintos, distinto Incoterm, distinta moneda o falta de incrementables por el Incoterm), márcalo en false en el campo correspondiente, agrégalas en "cruce_factura.diferencias_detectadas" y genera también un hallazgo en "hallazgos".
-5. En "checklist_expediente" evalúa los documentos clave del Art. 59 de la Ley Aduanera (Pedimento validado/pagado, Factura Comercial / COVE, Documento de Transporte BL/AWB/Carta Porte, Manifestación de Valor Electrónica MVE, Certificado de Origen si aplica tratado, Cumplimiento de NOMs/RRNAs, Comprobante de pago/transferencia). Indica si aparece referenciado en el pedimento ("Presente" si se adjuntó o aparece su e-document/COVE claramente, "Por Verificar" si solo se menciona o requiere acuse adicional, "Faltante" si no hay rastro).
-6. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
+  - Verifica monto total/valor comercial, Incoterm, moneda, número de factura/COVE, proveedor/importador y partidas/SKUs/cantidades/UM. Registra discrepancias en "cruce_factura.diferencias_detectadas" y en "hallazgos".
+5. SEMÁFORO DE RIESGO LEGAL ("riesgo_legal") — Evalúa las 3 causales de multa de la Ley Aduanera:
+  - "datos_inexactos" (Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE): Nivel Verde si no hay errores de captura/Anexo 19; Amarillo si hay datos incompletos o por validar; Rojo si hay error comprobado en clave, UMT, valor, país, RFC o cruce vs. factura. Multa orientativa base: $2,330 MXN por pedimento afectado (0 si es Verde).
+  - "omision_contribuciones_cc" (Art. 176 fr. I y Art. 178 fr. I LA): Evalúa subvaluación, incrementables omitidos, tasa IGI/IVA mal aplicada o posible omisión de Cuotas Compensatorias (ej. China/Asia en acero, textil, calzado, cerámica). Multa orientativa: 130% de la contribución omitida estimada en MXN (0 si no hay monto determinable o es Verde).
+  - "incumplimiento_rrnas" (Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA): Evalúa omisión de NOMs, permisos previos, COFEPRIS, SEMARNAT, padrones o avisos automáticos. Marca "riesgo_pama": true si falta una RRNA no comercial/permiso. Multa orientativa: 2% del valor comercial si es NOM de información comercial; 70% del valor comercial si es permiso/RRNA crítica (0 si es Verde).
+6. En "checklist_expediente" evalúa los documentos clave del Art. 59 LA (Pedimento, Factura/COVE, Documento de Transporte, MVE, Certificado de Origen si aplica, NOMs/RRNAs, Comprobante de pago).
+7. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
 {
   "resumen_ejecutivo": "Diagnóstico general en 2 o 3 líneas sobre la salud del pedimento.",
   "estatus_general": "Aprobado | Con Observaciones | Riesgo Alto",
@@ -395,10 +420,37 @@ REGLAS ESTRICTAS:
     "coincide_moneda": null,
     "diferencias_detectadas": []
   },
+  "riesgo_legal": {
+    "datos_inexactos": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "hallazgos_clave": [],
+      "fundamento": "Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE",
+      "multa_estimada_mxn": 0,
+      "nota_calculo": ""
+    },
+    "omision_contribuciones_cc": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "aplica_cuota_compensatoria_posible": false,
+      "hallazgos_clave": [],
+      "fundamento": "Art. 176 fr. I y Art. 178 fr. I LA (130% a 150%)",
+      "contribucion_omitida_estimada_mxn": 0,
+      "multa_estimada_mxn": 0,
+      "nota_calculo": ""
+    },
+    "incumplimiento_rrnas": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "riesgo_pama": false,
+      "hallazgos_clave": [],
+      "fundamento": "Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA",
+      "multa_estimada_mxn": 0,
+      "nota_calculo": ""
+    },
+    "multa_total_evitada_mxn": 0
+  },
   "hallazgos": [
     {
       "severidad": "Critico | Advertencia | OK",
-      "categoria": "Valoración | Fracción | Contribuciones | Documentación | Anexo 22",
+      "categoria": "Valoración | Fracción | Contribuciones | Documentación | Anexo 22 | RRNAs",
       "titulo": "Título corto del hallazgo",
       "detalle": "Explicación concreta del error o validación.",
       "fundamento": "Ej. Art. 65 LA / Art. 184 fr. III LA / Anexo 22 RGCE"
@@ -458,16 +510,25 @@ REGLAS ESTRICTAS:
     }
 
     const hallazgosSistema: any[] = [];
+    let tieneFraccionInvalida = false;
+    const partidasConNomSinIdentificador: string[] = [];
+    const partidasSensiblesCC: string[] = [];
 
     const partidasVerificadas = partidasRaw.map((p: any, idx: number) => {
       const f8 = String(p?.fraccion || '').replace(/\D/g, '').slice(0, 8);
       const n2 = String(p?.nico || '00').replace(/\D/g, '').slice(-2).padStart(2, '0');
       const n10 = `${f8}${n2}`;
+      const capitulo = f8.slice(0, 2);
+      const paisOrigen = String(p?.pais_origen || '').toUpperCase().trim();
+      const identificadores = Array.isArray(p?.identificadores)
+        ? p.identificadores.map((id: any) => String(id || '').toUpperCase().trim())
+        : [];
 
       const candidatos = mapaTigie.get(f8) || [];
       const exacto = candidatos.find((c) => c.nico === n10) || candidatos[0];
 
       if (!exacto && f8.length === 8) {
+        tieneFraccionInvalida = true;
         hallazgosSistema.push({
           severidad: 'Critico',
           categoria: 'Fracción',
@@ -475,6 +536,28 @@ REGLAS ESTRICTAS:
           detalle: 'La fracción capturada en el pedimento no coincide con el catálogo TIGIE 2026 vigente en Supabase. Verifica si es una fracción derogada o error de captura.',
           fundamento: 'LIGIE 2026 / Art. 184 fr. III LA',
         });
+      }
+
+      const nomsOficiales = exacto
+        ? (exacto.regulaciones_nom || []).map((n) => n.norma_referencia).filter(Boolean) as string[]
+        : [];
+
+      // Verificar si TIGIE exige NOM/RRNA y no se observan identificadores comunes de cumplimiento/exención
+      const tieneIdNom = identificadores.some((id: string) => ['EN', 'NM', 'PB', 'XP', 'C1', 'C2'].includes(id));
+      if (nomsOficiales.length > 0 && !tieneIdNom) {
+        partidasConNomSinIdentificador.push(
+          `Partida ${p?.secuencia || idx + 1} (${formatearFraccion(f8)}): verificar ${nomsOficiales.slice(0, 2).join(', ')}`
+        );
+      }
+
+      // Alerta preventiva de Cuotas Compensatorias para orígenes/capítulos sensibles
+      if (
+        (paisOrigen === 'CHN' || paisOrigen === 'CN' || paisOrigen.includes('CHINA')) &&
+        CAPITULOS_CUOTA_COMPENSATORIA.has(capitulo)
+      ) {
+        partidasSensiblesCC.push(
+          `Partida ${p?.secuencia || idx + 1} (${formatearFraccion(f8)}, origen ${paisOrigen}): validar si existe Cuota Compensatoria vigente en DOF.`
+        );
       }
 
       return {
@@ -487,7 +570,7 @@ REGLAS ESTRICTAS:
               igi_oficial: formatearIgiOficial(exacto),
               umt_oficial: exacto.unidad_medida,
               descripcion_oficial: exacto.descripcion,
-              noms_oficiales: (exacto.regulaciones_nom || []).map((n) => n.norma_referencia).filter(Boolean),
+              noms_oficiales: nomsOficiales,
             }
           : {
               existe: false,
@@ -504,6 +587,7 @@ REGLAS ESTRICTAS:
     const valorDolares = aNumero(enc.valor_dolares);
     const tipoCambio = aNumero(enc.tipo_cambio);
     const valorAduana = aNumero(enc.valor_aduana);
+    const valorComercialMxn = aNumero(enc.valor_comercial_mxn) || valorAduana;
     const sumaIncrementables =
       aNumero(enc.fletes) +
       aNumero(enc.seguros) +
@@ -511,7 +595,11 @@ REGLAS ESTRICTAS:
       aNumero(enc.otros_incrementables);
     const incoterm = String(enc.incoterm || '').toUpperCase().trim();
 
+    let alertaIncrementablesCero = false;
+    let alertaDiferenciaVA = false;
+
     if (['EXW', 'FCA', 'FOB'].includes(incoterm) && sumaIncrementables === 0 && valorAduana > 0) {
+      alertaIncrementablesCero = true;
       hallazgosSistema.push({
         severidad: 'Advertencia',
         categoria: 'Valoración',
@@ -529,6 +617,7 @@ REGLAS ESTRICTAS:
         Math.abs(valorAduana - estimadoConInc)
       );
       if (diffMin > Math.max(500, valorAduana * 0.03)) {
+        alertaDiferenciaVA = true;
         hallazgosSistema.push({
           severidad: 'Advertencia',
           categoria: 'Valoración',
@@ -562,10 +651,134 @@ REGLAS ESTRICTAS:
           diferencias_detectadas: [],
         };
 
+    // =========================================================================
+    // NORMALIZACIÓN Y REFUERZO DETERMINÍSTICO DEL SEMÁFORO DE RIESGO LEGAL
+    // =========================================================================
+    const rlRaw = auditoria?.riesgo_legal || {};
+
+    // 1) Datos Inexactos (Anexo 19 RGCE / Art. 184 fr. III y 185 fr. II LA)
+    let nivelDatosInexactos = normalizarNivel(rlRaw?.datos_inexactos?.nivel);
+    const hallazgosDatosInexactos: string[] = Array.isArray(rlRaw?.datos_inexactos?.hallazgos_clave)
+      ? [...rlRaw.datos_inexactos.hallazgos_clave]
+      : [];
+
+    if (tieneFraccionInvalida) {
+      nivelDatosInexactos = elevarNivel(nivelDatosInexactos, 'Rojo');
+      hallazgosDatosInexactos.push('Fracción arancelaria no localizada en TIGIE 2026 (Anexo 19).');
+    }
+    if (alertaDiferenciaVA) {
+      nivelDatosInexactos = elevarNivel(nivelDatosInexactos, 'Amarillo');
+      hallazgosDatosInexactos.push('Diferencia aritmética detectada en el cálculo del Valor en Aduana.');
+    }
+    if (cruceFacturaNormalizado.diferencias_detectadas.length > 0) {
+      nivelDatosInexactos = elevarNivel(nivelDatosInexactos, 'Rojo');
+      if (hallazgosDatosInexactos.length === 0) {
+        hallazgosDatosInexactos.push('Discrepancias detectadas en el cruce Pedimento vs. Factura Comercial.');
+      }
+    }
+
+    let multaDatosInexactos = Math.max(0, Math.round(aNumero(rlRaw?.datos_inexactos?.multa_estimada_mxn)));
+    if (nivelDatosInexactos !== 'Verde' && multaDatosInexactos === 0) {
+      multaDatosInexactos = 2330; // Piso referencial Art. 185 fr. II LA por pedimento
+    }
+
+    // 2) Omisión de Contribuciones y Cuotas Compensatorias (Art. 176 fr. I y 178 fr. I LA)
+    let nivelOmision = normalizarNivel(rlRaw?.omision_contribuciones_cc?.nivel);
+    const hallazgosOmision: string[] = Array.isArray(rlRaw?.omision_contribuciones_cc?.hallazgos_clave)
+      ? [...rlRaw.omision_contribuciones_cc.hallazgos_clave]
+      : [];
+    let aplicaCC = Boolean(rlRaw?.omision_contribuciones_cc?.aplica_cuota_compensatoria_posible);
+
+    if (alertaIncrementablesCero) {
+      nivelOmision = elevarNivel(nivelOmision, 'Amarillo');
+      hallazgosOmision.push(`Incoterm ${incoterm} con incrementables en $0: posible subvaluación de base gravable (IGI/IVA).`);
+    }
+    if (partidasSensiblesCC.length > 0) {
+      aplicaCC = true;
+      nivelOmision = elevarNivel(nivelOmision, 'Amarillo');
+      hallazgosOmision.push(...partidasSensiblesCC.slice(0, 2));
+    }
+
+    const contribOmitida = Math.max(0, Math.round(aNumero(rlRaw?.omision_contribuciones_cc?.contribucion_omitida_estimada_mxn)));
+    let multaOmision = Math.max(0, Math.round(aNumero(rlRaw?.omision_contribuciones_cc?.multa_estimada_mxn)));
+    if (multaOmision === 0 && contribOmitida > 0) {
+      multaOmision = Math.round(contribOmitida * 1.3); // 130% mínimo Art. 178 fr. I LA
+    }
+
+    // 3) Incumplimiento de RRNAs y NOMs (Art. 176 fr. II, 178 fr. IV y 151 fr. II LA - PAMA)
+    let nivelRrnas = normalizarNivel(rlRaw?.incumplimiento_rrnas?.nivel);
+    const hallazgosRrnas: string[] = Array.isArray(rlRaw?.incumplimiento_rrnas?.hallazgos_clave)
+      ? [...rlRaw.incumplimiento_rrnas.hallazgos_clave]
+      : [];
+    const riesgoPama = Boolean(rlRaw?.incumplimiento_rrnas?.riesgo_pama);
+
+    if (partidasConNomSinIdentificador.length > 0) {
+      nivelRrnas = elevarNivel(nivelRrnas, 'Amarillo');
+      hallazgosRrnas.push(...partidasConNomSinIdentificador.slice(0, 3));
+    }
+
+    let multaRrnas = Math.max(0, Math.round(aNumero(rlRaw?.incumplimiento_rrnas?.multa_estimada_mxn)));
+    if (nivelRrnas === 'Rojo' && multaRrnas === 0 && valorComercialMxn > 0) {
+      multaRrnas = Math.round(valorComercialMxn * (riesgoPama ? 0.7 : 0.02));
+    }
+
+    const multaTotalEvitada = multaDatosInexactos + multaOmision + multaRrnas;
+
+    const riesgoLegalNormalizado = {
+      datos_inexactos: {
+        nivel: nivelDatosInexactos,
+        hallazgos_clave: Array.from(new Set(hallazgosDatosInexactos)).slice(0, 4),
+        fundamento:
+          rlRaw?.datos_inexactos?.fundamento ||
+          'Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE',
+        multa_estimada_mxn: multaDatosInexactos,
+        nota_calculo:
+          rlRaw?.datos_inexactos?.nota_calculo ||
+          (nivelDatosInexactos === 'Verde'
+            ? 'Sin inconsistencias detectadas en campos críticos del Anexo 19.'
+            : 'Multa referencial por datos inexactos en pedimento (~$2,330 a $3,310 MXN por documento).'),
+      },
+      omision_contribuciones_cc: {
+        nivel: nivelOmision,
+        aplica_cuota_compensatoria_posible: aplicaCC,
+        hallazgos_clave: Array.from(new Set(hallazgosOmision)).slice(0, 4),
+        fundamento:
+          rlRaw?.omision_contribuciones_cc?.fundamento ||
+          'Art. 176 fr. I y Art. 178 fr. I LA (130% a 150% de contribuciones omitidas)',
+        contribucion_omitida_estimada_mxn: contribOmitida,
+        multa_estimada_mxn: multaOmision,
+        nota_calculo:
+          rlRaw?.omision_contribuciones_cc?.nota_calculo ||
+          (nivelOmision === 'Verde'
+            ? 'Sin indicios de omisión de IGI, IVA, DTA o cuotas compensatorias.'
+            : aplicaCC
+              ? 'Validar cuotas compensatorias aplicables; multa legal del 130% al 150% sobre contribuciones omitidas.'
+              : 'Multa legal del 130% al 150% sobre contribuciones omitidas más actualización y recargos.'),
+      },
+      incumplimiento_rrnas: {
+        nivel: nivelRrnas,
+        riesgo_pama: riesgoPama,
+        hallazgos_clave: Array.from(new Set(hallazgosRrnas)).slice(0, 4),
+        fundamento:
+          rlRaw?.incumplimiento_rrnas?.fundamento ||
+          'Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA',
+        multa_estimada_mxn: multaRrnas,
+        nota_calculo:
+          rlRaw?.incumplimiento_rrnas?.nota_calculo ||
+          (nivelRrnas === 'Verde'
+            ? 'Sin incumplimientos aparentes de NOMs o RRNAs.'
+            : riesgoPama
+              ? 'Riesgo de Embargo Precautorio (PAMA) y multa del 70% al 100% del valor comercial.'
+              : 'Confirmar cumplimiento/exención de NOMs (multa del 2%–10% en NOMs comerciales o 70%–100% en permisos).'),
+      },
+      multa_total_evitada_mxn: multaTotalEvitada,
+    };
+
     const reporteCompleto: any = {
       ...auditoria,
       partidas: partidasVerificadas,
       cruce_factura: cruceFacturaNormalizado,
+      riesgo_legal: riesgoLegalNormalizado,
       hallazgos: hallazgosCombinados,
       carpeta: carpetaLimpia,
       archivos_analizados: {

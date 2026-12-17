@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   XCircle,
   ShieldAlert,
+  ShieldCheck,
+  Scale,
   Download,
   Loader2,
   X,
@@ -203,6 +205,32 @@ export default function AuditorPedimento({
     return 'bg-amber-100 text-amber-800';
   };
 
+  const getEstilosSemaforo = (nivel?: string) => {
+    const limpio = String(nivel || '').toLowerCase();
+    if (limpio === 'rojo') {
+      return {
+        card: 'bg-rose-50/80 border-rose-200 border-t-4 border-t-rose-600',
+        badge: 'bg-rose-600 text-white',
+        dot: 'bg-rose-600',
+        label: 'Riesgo Alto',
+      };
+    }
+    if (limpio === 'amarillo') {
+      return {
+        card: 'bg-amber-50/80 border-amber-200 border-t-4 border-t-amber-500',
+        badge: 'bg-amber-500 text-white',
+        dot: 'bg-amber-500',
+        label: 'Por Validar',
+      };
+    }
+    return {
+      card: 'bg-emerald-50/60 border-emerald-200 border-t-4 border-t-emerald-600',
+      badge: 'bg-emerald-600 text-white',
+      dot: 'bg-emerald-600',
+      label: 'Sin Riesgo',
+    };
+  };
+
   // Carpetas únicas y filtrado del historial
   const carpetasDisponibles: string[] = Array.from(
     new Set(
@@ -242,6 +270,7 @@ export default function AuditorPedimento({
 
   const enc = reporte?.encabezado || {};
   const contrib = reporte?.contribuciones_declaradas || {};
+  const rl = reporte?.riesgo_legal || null;
   const incrementablesTotal =
     (Number(enc.fletes) || 0) +
     (Number(enc.seguros) || 0) +
@@ -255,13 +284,13 @@ export default function AuditorPedimento({
         <div className="mb-6">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold uppercase tracking-wider mb-2">
             <FileSearch className="w-3.5 h-3.5" />
-            Pre-Glosa Preventiva · Art. 59 & 184 LA
+            Pre-Glosa Preventiva · Semáforo de Multas & Art. 59 LA
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
             Escáner y Auditor Preventivo de Pedimentos
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial (PDF, imagen o Excel) para cruzar valores, validar fracciones contra la TIGIE 2026 y revisar tu checklist de expediente.
+            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial (PDF, imagen o Excel) para cruzar valores, validar fracciones TIGIE 2026 y detectar riesgos de Datos Inexactos, Omisión de Impuestos/CC y RRNAs (PAMA).
           </p>
         </div>
 
@@ -460,6 +489,204 @@ export default function AuditorPedimento({
                 Resumen Ejecutivo
               </strong>
               {reporte.resumen_ejecutivo}
+            </div>
+          )}
+
+          {/* SEMÁFORO DE RIESGO LEGAL Y ESTIMADOR DE MULTA EVITADA */}
+          {rl && (
+            <div className="print-avoid-break rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-indigo-700" />
+                    Semáforo de Riesgo Legal (Ley Aduanera)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Evaluación preventiva de las 3 principales causales de infracción, multa y embargo precautorio.
+                  </p>
+                </div>
+
+                {/* INDICADOR DE MULTA ESTIMADA EVITADA */}
+                <div
+                  className={`rounded-xl px-4 py-2.5 border flex items-center gap-3 shrink-0 ${
+                    (Number(rl.multa_total_evitada_mxn) || 0) > 0
+                      ? 'bg-emerald-900 text-white border-emerald-800 shadow-sm'
+                      : 'bg-white text-slate-800 border-slate-200'
+                  }`}
+                >
+                  <ShieldCheck
+                    className={`w-5 h-5 shrink-0 ${
+                      (Number(rl.multa_total_evitada_mxn) || 0) > 0 ? 'text-emerald-300' : 'text-emerald-600'
+                    }`}
+                  />
+                  <div>
+                    <div
+                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                        (Number(rl.multa_total_evitada_mxn) || 0) > 0 ? 'text-emerald-200' : 'text-slate-500'
+                      }`}
+                    >
+                      Multa Estimada Evitada
+                    </div>
+                    <div className="text-sm sm:text-base font-mono font-extrabold leading-tight">
+                      {formatMXN(rl.multa_total_evitada_mxn || 0)} MXN
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* 1. DATOS INEXACTOS */}
+                {(() => {
+                  const item = rl.datos_inexactos || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
+                  return (
+                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                            1. Datos Inexactos
+                            <span className="block text-[10px] font-semibold text-slate-500">Anexo 19 RGCE</span>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}>
+                            {st.label}
+                          </span>
+                        </div>
+
+                        {hallazgosClave.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                            {hallazgosClave.map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin hallazgos críticos.'}</p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-600">Multa orientativa:</span>
+                          <span className="font-mono font-extrabold text-slate-900">
+                            {formatMXN(item.multa_estimada_mxn || 0)}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 2. OMISIÓN DE CONTRIBUCIONES Y CUOTAS COMPENSATORIAS */}
+                {(() => {
+                  const item = rl.omision_contribuciones_cc || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
+                  return (
+                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                            2. Omisión de Impuestos y CC
+                            <span className="block text-[10px] font-semibold text-slate-500">IGI · IVA · DTA · Cuotas</span>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}>
+                            {st.label}
+                          </span>
+                        </div>
+
+                        {item.aplica_cuota_compensatoria_posible && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-200/90 text-amber-950 text-[10px] font-extrabold">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Validar Cuota Compensatoria</span>
+                          </div>
+                        )}
+
+                        {hallazgosClave.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                            {hallazgosClave.map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin indicios de omisión.'}</p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                        {(Number(item.contribucion_omitida_estimada_mxn) || 0) > 0 && (
+                          <div className="flex items-center justify-between text-[10px] text-slate-600">
+                            <span>Contribución omitida est.:</span>
+                            <span className="font-mono font-bold">
+                              {formatMXN(item.contribucion_omitida_estimada_mxn)}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-600">Multa orientativa:</span>
+                          <span className="font-mono font-extrabold text-slate-900">
+                            {formatMXN(item.multa_estimada_mxn || 0)}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 3. INCUMPLIMIENTO DE RRNAS / RIESGO PAMA */}
+                {(() => {
+                  const item = rl.incumplimiento_rrnas || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
+                  return (
+                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                            3. Incumplimiento de RRNAs
+                            <span className="block text-[10px] font-semibold text-slate-500">NOMs · Permisos · PAMA</span>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}>
+                            {st.label}
+                          </span>
+                        </div>
+
+                        {item.riesgo_pama && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                            <ShieldAlert className="w-3 h-3 shrink-0" />
+                            <span>Alerta: Riesgo de PAMA (Art. 151 LA)</span>
+                          </div>
+                        )}
+
+                        {hallazgosClave.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                            {hallazgosClave.map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin omisiones de RRNAs detectadas.'}</p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-semibold text-slate-600">Multa orientativa:</span>
+                          <span className="font-mono font-extrabold text-slate-900">
+                            {formatMXN(item.multa_estimada_mxn || 0)}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <p className="text-[10px] text-slate-500 italic">
+                * Cálculo preventivo orientativo con base en los rangos de la Ley Aduanera (Arts. 151, 176, 178, 184 y 185 LA). No sustituye la determinación oficial ni la validación de tu agente aduanal.
+              </p>
             </div>
           )}
 
