@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
-export const dynamic = 'force-dynamic';
-
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -17,10 +15,15 @@ export async function GET() {
 
     if (error) throw error;
 
-    return NextResponse.json({
-      ok: true,
-      timestamp: new Date().toISOString(),
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        headers: { 'Cache-Control': 'no-store' },
+      }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { ok: false, error: err?.message || 'Error conectando con Supabase' },
