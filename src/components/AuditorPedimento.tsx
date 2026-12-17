@@ -43,7 +43,7 @@ export default function AuditorPedimento({
   onIrAExpediente,
 }: AuditorPedimentoProps) {
   const [archivoPedimento, setArchivoPedimento] = useState<File | null>(null);
-  const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
+  const [archivosFactura, setArchivosFactura] = useState<File[]>([]);
   const [carpetaNueva, setCarpetaNueva] = useState('');
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +87,24 @@ export default function AuditorPedimento({
     return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
+  const handleAgregarFacturas = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const nuevos = Array.from(files);
+    setArchivosFactura((prev) => {
+      const combinados = [...prev];
+      for (const f of nuevos) {
+        const yaExiste = combinados.some((e) => e.name === f.name && e.size === f.size);
+        if (!yaExiste) combinados.push(f);
+      }
+      return combinados;
+    });
+    if (facturaInputRef.current) facturaInputRef.current.value = '';
+  };
+
+  const handleQuitarFactura = (idx: number) => {
+    setArchivosFactura((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleAuditar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!archivoPedimento) {
@@ -101,8 +119,8 @@ export default function AuditorPedimento({
     try {
       const formData = new FormData();
       formData.append('pedimento', archivoPedimento);
-      if (archivoFactura) {
-        formData.append('factura', archivoFactura);
+      for (const f of archivosFactura) {
+        formData.append('facturas', f);
       }
       if (carpetaNueva.trim()) {
         formData.append('carpeta', carpetaNueva.trim());
@@ -211,7 +229,6 @@ export default function AuditorPedimento({
       return {
         card: 'bg-rose-50/80 border-rose-200 border-t-4 border-t-rose-600',
         badge: 'bg-rose-600 text-white',
-        dot: 'bg-rose-600',
         label: 'Riesgo Alto',
       };
     }
@@ -219,14 +236,12 @@ export default function AuditorPedimento({
       return {
         card: 'bg-amber-50/80 border-amber-200 border-t-4 border-t-amber-500',
         badge: 'bg-amber-500 text-white',
-        dot: 'bg-amber-500',
         label: 'Por Validar',
       };
     }
     return {
       card: 'bg-emerald-50/60 border-emerald-200 border-t-4 border-t-emerald-600',
       badge: 'bg-emerald-600 text-white',
-      dot: 'bg-emerald-600',
       label: 'Sin Riesgo',
     };
   };
@@ -290,7 +305,7 @@ export default function AuditorPedimento({
             Escáner y Auditor Preventivo de Pedimentos
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Sube tu pedimento (PDF o foto) y opcionalmente la factura comercial (PDF, imagen o Excel) para cruzar valores, validar fracciones TIGIE 2026 y detectar riesgos de Datos Inexactos, Omisión de Impuestos/CC y RRNAs (PAMA).
+            Sube tu pedimento (PDF o foto) y opcionalmente una o varias facturas comerciales (PDF, imagen o Excel) para cruzar valores, validar fracciones TIGIE 2026 y detectar riesgos de Datos Inexactos, Omisión de Impuestos/CC y RRNAs (PAMA).
           </p>
         </div>
 
@@ -305,7 +320,7 @@ export default function AuditorPedimento({
                   </div>
                   <div>
                     <p className="text-xs font-bold text-slate-900">Pedimento Aduanal *</p>
-                    <p className="text-[11px] text-slate-500">PDF, JPG, PNG o WebP (máx. 4 MB)</p>
+                    <p className="text-[11px] text-slate-500">PDF, JPG, PNG o WebP (máx. 4 MB total)</p>
                   </div>
                 </div>
                 {archivoPedimento && (
@@ -343,7 +358,7 @@ export default function AuditorPedimento({
               </button>
             </div>
 
-            {/* CAMPO 2: FACTURA COMERCIAL OPCIONAL (PDF, IMAGEN O EXCEL/CSV) */}
+            {/* CAMPO 2: MÚLTIPLES FACTURAS COMERCIALES (PDF, IMAGEN O EXCEL/CSV) */}
             <div className="rounded-xl border-2 border-dashed border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -351,30 +366,58 @@ export default function AuditorPedimento({
                     <Receipt className="w-4 h-4" />
                   </div>
                   <div>
-                    <p className="text-xs font-bold text-slate-900">Factura Comercial / COVE (Opcional)</p>
-                    <p className="text-[11px] text-slate-500">PDF, Excel (.xlsx/.xls/.csv) o imagen</p>
+                    <p className="text-xs font-bold text-slate-900">
+                      Facturas Comerciales / COVE (Opcional · Múltiple)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Sube 1 o varias en PDF, Excel (.xlsx/.xls/.csv) o imagen
+                    </p>
                   </div>
                 </div>
-                {archivoFactura && (
+                {archivosFactura.length > 0 && (
                   <button
                     type="button"
                     onClick={() => {
-                      setArchivoFactura(null);
+                      setArchivosFactura([]);
                       if (facturaInputRef.current) facturaInputRef.current.value = '';
                     }}
-                    className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
-                    title="Quitar factura"
+                    className="text-[10px] font-semibold text-slate-400 hover:text-rose-600 px-1.5 py-0.5 cursor-pointer shrink-0"
+                    title="Quitar todas las facturas"
                   >
-                    <X className="w-4 h-4" />
+                    Limpiar
                   </button>
                 )}
               </div>
 
+              {archivosFactura.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {archivosFactura.map((f, idx) => (
+                    <span
+                      key={`${f.name}-${idx}`}
+                      className="inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
+                    >
+                      <span className="truncate max-w-[180px]" title={f.name}>
+                        {f.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleQuitarFactura(idx)}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                        title="Quitar archivo"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <input
                 ref={facturaInputRef}
                 type="file"
+                multiple
                 accept=".pdf,.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,image/jpeg,image/png,image/webp"
-                onChange={(e) => setArchivoFactura(e.target.files?.[0] || null)}
+                onChange={(e) => handleAgregarFacturas(e.target.files)}
                 className="hidden"
               />
 
@@ -385,7 +428,9 @@ export default function AuditorPedimento({
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {archivoFactura ? archivoFactura.name : 'Adjuntar Factura (PDF / Excel) para cruzar'}
+                  {archivosFactura.length > 0
+                    ? `Agregar más facturas (${archivosFactura.length} seleccionada${archivosFactura.length > 1 ? 's' : ''})`
+                    : 'Adjuntar Factura(s) (PDF / Excel) para cruzar'}
                 </span>
               </button>
             </div>
@@ -449,11 +494,11 @@ export default function AuditorPedimento({
 
       {/* REPORTE DE AUDITORÍA PREVENTIVA */}
       {reporte && (
-        <section className="print-sheet rounded-2xl bg-white text-slate-900 p-6 sm:p-8 shadow-md border border-slate-200 space-y-6">
+        <section className="print-sheet rounded-2xl bg-white text-slate-900 p-6 sm:p-8 print:p-4 shadow-md border border-slate-200 space-y-6 print:space-y-4">
           {/* ENCABEZADO DEL REPORTE */}
-          <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 print:p-4 flex flex-col sm:flex-row print:flex-row sm:items-center print:items-center justify-between gap-4">
             <div className="space-y-1.5">
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+              <h2 className="text-lg sm:text-xl print:text-base font-bold tracking-tight">
                 Dictamen de Pre-Glosa y Auditoría Preventiva
               </h2>
               <p className="text-[11px] uppercase tracking-widest text-blue-200">
@@ -469,13 +514,13 @@ export default function AuditorPedimento({
               </div>
             </div>
 
-            <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+            <div className="flex sm:flex-col print:flex-col items-center sm:items-end print:items-end justify-between gap-2 shrink-0">
               <span className={`px-3 py-1 rounded-full text-xs font-bold border ${getBadgeEstatus(reporte.estatus_general)}`}>
                 {reporte.estatus_general || 'Con Observaciones'}
               </span>
               {reporte.calificacion_cumplimiento !== undefined && (
                 <div className="text-right">
-                  <span className="text-2xl font-extrabold font-mono">{reporte.calificacion_cumplimiento}</span>
+                  <span className="text-2xl print:text-xl font-extrabold font-mono">{reporte.calificacion_cumplimiento}</span>
                   <span className="text-xs text-blue-200 font-semibold"> / 100 pts</span>
                 </div>
               )}
@@ -484,7 +529,7 @@ export default function AuditorPedimento({
 
           {/* RESUMEN EJECUTIVO */}
           {reporte.resumen_ejecutivo && (
-            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-700 leading-relaxed">
+            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 print:p-3 text-xs text-slate-700 leading-relaxed">
               <strong className="text-slate-900 uppercase text-[11px] tracking-wider block mb-1">
                 Resumen Ejecutivo
               </strong>
@@ -494,8 +539,8 @@ export default function AuditorPedimento({
 
           {/* SEMÁFORO DE RIESGO LEGAL Y ESTIMADOR DE MULTA EVITADA */}
           {rl && (
-            <div className="print-avoid-break rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 print:p-3 space-y-4 print:space-y-2.5">
+              <div className="print-avoid-break flex flex-col sm:flex-row print:flex-row sm:items-center print:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
                     <Scale className="w-4 h-4 text-indigo-700" />
@@ -508,7 +553,7 @@ export default function AuditorPedimento({
 
                 {/* INDICADOR DE MULTA ESTIMADA EVITADA */}
                 <div
-                  className={`rounded-xl px-4 py-2.5 border flex items-center gap-3 shrink-0 ${
+                  className={`rounded-xl px-4 py-2.5 print:px-3 print:py-1.5 border flex items-center gap-3 shrink-0 ${
                     (Number(rl.multa_total_evitada_mxn) || 0) > 0
                       ? 'bg-emerald-900 text-white border-emerald-800 shadow-sm'
                       : 'bg-white text-slate-800 border-slate-200'
@@ -527,24 +572,24 @@ export default function AuditorPedimento({
                     >
                       Multa Estimada Evitada
                     </div>
-                    <div className="text-sm sm:text-base font-mono font-extrabold leading-tight">
+                    <div className="text-sm sm:text-base print:text-sm font-mono font-extrabold leading-tight">
                       {formatMXN(rl.multa_total_evitada_mxn || 0)} MXN
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 print:grid-cols-3 gap-3 print:gap-2">
                 {/* 1. DATOS INEXACTOS */}
                 {(() => {
                   const item = rl.datos_inexactos || {};
                   const st = getEstilosSemaforo(item.nivel);
                   const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
                   return (
-                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                    <div className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
                       <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
                             1. Datos Inexactos
                             <span className="block text-[10px] font-semibold text-slate-500">Anexo 19 RGCE</span>
                           </div>
@@ -554,24 +599,24 @@ export default function AuditorPedimento({
                         </div>
 
                         {hallazgosClave.length > 0 ? (
-                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
                             {hallazgosClave.map((h, i) => (
                               <li key={i}>{h}</li>
                             ))}
                           </ul>
                         ) : (
-                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin hallazgos críticos.'}</p>
+                          <p className="text-[11px] print:text-[10px] text-slate-700">{item.nota_calculo || 'Sin hallazgos críticos.'}</p>
                         )}
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/80 space-y-1">
-                        <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center justify-between text-[11px] print:text-[10px]">
                           <span className="font-semibold text-slate-600">Multa orientativa:</span>
                           <span className="font-mono font-extrabold text-slate-900">
                             {formatMXN(item.multa_estimada_mxn || 0)}
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">{item.fundamento}</p>
                       </div>
                     </div>
                   );
@@ -583,10 +628,10 @@ export default function AuditorPedimento({
                   const st = getEstilosSemaforo(item.nivel);
                   const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
                   return (
-                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                    <div className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
                       <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
                             2. Omisión de Impuestos y CC
                             <span className="block text-[10px] font-semibold text-slate-500">IGI · IVA · DTA · Cuotas</span>
                           </div>
@@ -603,13 +648,13 @@ export default function AuditorPedimento({
                         )}
 
                         {hallazgosClave.length > 0 ? (
-                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
                             {hallazgosClave.map((h, i) => (
                               <li key={i}>{h}</li>
                             ))}
                           </ul>
                         ) : (
-                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin indicios de omisión.'}</p>
+                          <p className="text-[11px] print:text-[10px] text-slate-700">{item.nota_calculo || 'Sin indicios de omisión.'}</p>
                         )}
                       </div>
 
@@ -622,13 +667,13 @@ export default function AuditorPedimento({
                             </span>
                           </div>
                         )}
-                        <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center justify-between text-[11px] print:text-[10px]">
                           <span className="font-semibold text-slate-600">Multa orientativa:</span>
                           <span className="font-mono font-extrabold text-slate-900">
                             {formatMXN(item.multa_estimada_mxn || 0)}
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">{item.fundamento}</p>
                       </div>
                     </div>
                   );
@@ -640,10 +685,10 @@ export default function AuditorPedimento({
                   const st = getEstilosSemaforo(item.nivel);
                   const hallazgosClave: string[] = Array.isArray(item.hallazgos_clave) ? item.hallazgos_clave : [];
                   return (
-                    <div className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
+                    <div className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2.5 ${st.card}`}>
                       <div className="space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
                             3. Incumplimiento de RRNAs
                             <span className="block text-[10px] font-semibold text-slate-500">NOMs · Permisos · PAMA</span>
                           </div>
@@ -660,53 +705,53 @@ export default function AuditorPedimento({
                         )}
 
                         {hallazgosClave.length > 0 ? (
-                          <ul className="list-disc list-inside text-[11px] text-slate-800 space-y-1">
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
                             {hallazgosClave.map((h, i) => (
                               <li key={i}>{h}</li>
                             ))}
                           </ul>
                         ) : (
-                          <p className="text-[11px] text-slate-700">{item.nota_calculo || 'Sin omisiones de RRNAs detectadas.'}</p>
+                          <p className="text-[11px] print:text-[10px] text-slate-700">{item.nota_calculo || 'Sin omisiones de RRNAs detectadas.'}</p>
                         )}
                       </div>
 
                       <div className="pt-2 border-t border-slate-200/80 space-y-1">
-                        <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex items-center justify-between text-[11px] print:text-[10px]">
                           <span className="font-semibold text-slate-600">Multa orientativa:</span>
                           <span className="font-mono font-extrabold text-slate-900">
                             {formatMXN(item.multa_estimada_mxn || 0)}
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 font-medium">{item.fundamento}</p>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">{item.fundamento}</p>
                       </div>
                     </div>
                   );
                 })()}
               </div>
 
-              <p className="text-[10px] text-slate-500 italic">
+              <p className="text-[10px] print:text-[9px] text-slate-500 italic">
                 * Cálculo preventivo orientativo con base en los rangos de la Ley Aduanera (Arts. 151, 176, 178, 184 y 185 LA). No sustituye la determinación oficial ni la validación de tu agente aduanal.
               </p>
             </div>
           )}
 
           {/* DATOS DEL ENCABEZADO Y VALORACIÓN */}
-          <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+          <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-3 print:gap-2">
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3 print:p-2">
               <div className="text-[10px] font-bold text-blue-700 uppercase">Importador / RFC</div>
               <div className="text-xs font-extrabold text-slate-900 mt-1 truncate" title={enc.razon_social || ''}>
                 {enc.razon_social || 'No visible'}
               </div>
               <div className="text-[11px] font-mono text-slate-600">{enc.rfc_importador || '-'}</div>
             </div>
-            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3 print:p-2">
               <div className="text-[10px] font-bold text-blue-700 uppercase">Incoterm & T.C.</div>
               <div className="text-xs font-extrabold text-slate-900 mt-1">
                 {enc.incoterm || 'No visible'} · {enc.moneda_factura || 'USD'}
               </div>
               <div className="text-[11px] font-mono text-slate-600">TC: {enc.tipo_cambio || '-'}</div>
             </div>
-            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3 print:p-2">
               <div className="text-[10px] font-bold text-blue-700 uppercase">Valor en Aduana</div>
               <div className="text-xs font-mono font-extrabold text-slate-900 mt-1">
                 {formatMXN(enc.valor_aduana)} MXN
@@ -715,7 +760,7 @@ export default function AuditorPedimento({
                 USD: {formatMXN(enc.valor_dolares)}
               </div>
             </div>
-            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3">
+            <div className="rounded-xl bg-blue-50/60 border border-blue-100 p-3 print:p-2">
               <div className="text-[10px] font-bold text-blue-700 uppercase">Incrementables & COVE</div>
               <div className="text-xs font-mono font-extrabold text-slate-900 mt-1">
                 {formatMXN(incrementablesTotal)}
@@ -727,11 +772,11 @@ export default function AuditorPedimento({
           </div>
 
           {/* CONTRIBUCIONES DECLARADAS */}
-          <div className="print-avoid-break rounded-xl border border-slate-200 p-4 space-y-3">
+          <div className="print-avoid-break rounded-xl border border-slate-200 p-4 print:p-3 space-y-3">
             <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
               Contribuciones Declaradas en Pedimento (MXN)
             </h3>
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+            <div className="grid grid-cols-3 sm:grid-cols-6 print:grid-cols-6 gap-2 text-center">
               {[
                 { label: 'IGI', val: contrib.igi },
                 { label: 'DTA', val: contrib.dta },
@@ -742,7 +787,7 @@ export default function AuditorPedimento({
               ].map((c) => (
                 <div
                   key={c.label}
-                  className={`rounded-lg p-2.5 border ${
+                  className={`rounded-lg p-2.5 print:p-2 border ${
                     c.destacado ? 'bg-blue-900 text-white border-blue-900' : 'bg-slate-50 border-slate-200'
                   }`}
                 >
@@ -757,13 +802,13 @@ export default function AuditorPedimento({
             </div>
           </div>
 
-          {/* CRUCE CONTRA FACTURA COMERCIAL (SI SE ADJUNTÓ) */}
+          {/* CRUCE CONTRA FACTURA(S) COMERCIAL(ES) */}
           {reporte.cruce_factura?.realizado && (
-            <div className="print-avoid-break rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+            <div className="print-avoid-break rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 print:p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
-                  <FileCheck2 className="w-4 h-4 text-indigo-600" />
-                  Cruce Pedimento vs. Factura Comercial ({reporte.archivos_analizados?.factura})
+                  <FileCheck2 className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span>Cruce Pedimento vs. Factura(s) ({reporte.archivos_analizados?.factura})</span>
                 </h3>
                 <div className="flex items-center gap-2 text-[11px] font-bold">
                   <span className={`px-2 py-0.5 rounded-full ${reporte.cruce_factura.coincide_valor ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
@@ -786,7 +831,7 @@ export default function AuditorPedimento({
                 </ul>
               ) : (
                 <p className="text-xs text-emerald-800 font-medium">
-                  No se detectaron discrepancias entre los datos principales del pedimento y la factura comercial.
+                  No se detectaron discrepancias entre los datos principales del pedimento y la(s) factura(s) comercial(es).
                 </p>
               )}
             </div>
@@ -824,7 +869,7 @@ export default function AuditorPedimento({
                     : 'bg-amber-50 border-amber-200 border-l-amber-500 text-amber-950';
 
                 return (
-                  <div key={idx} className={`print-avoid-break rounded-xl border border-l-4 p-3.5 space-y-1 ${estilos}`}>
+                  <div key={idx} className={`print-avoid-break rounded-xl border border-l-4 p-3.5 print:p-2.5 space-y-1 ${estilos}`}>
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5 text-xs font-extrabold">
                         {esCritico ? (
@@ -928,7 +973,7 @@ export default function AuditorPedimento({
 
           {/* CHECKLIST DE EXPEDIENTE ELECTRÓNICO (ART. 59 LA) */}
           {Array.isArray(reporte.checklist_expediente) && reporte.checklist_expediente.length > 0 && (
-            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 space-y-3">
+            <div className="print-avoid-break rounded-xl bg-slate-50 border border-slate-200 p-4 print:p-3 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
                   <ClipboardCheck className="w-4 h-4 text-blue-600" />

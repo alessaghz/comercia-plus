@@ -177,7 +177,7 @@ function extraerTextoExcel(buffer: Buffer, nombreArchivo: string): string {
     if (!hoja) continue;
     const csv = XLSX.utils.sheet_to_csv(hoja, { blankrows: false });
     if (csv.trim()) {
-      partes.push(`--- Hoja: ${sheetName} ---\n${csv.slice(0, 35000)}`);
+      partes.push(`--- Hoja: ${sheetName} ---\n${csv.slice(0, 25000)}`);
     }
   }
 
@@ -287,7 +287,14 @@ export async function POST(request: Request) {
 
     const formData = await request.formData();
     const archivoPedimento = formData.get('pedimento') as File | null;
-    const archivoFactura = formData.get('factura') as File | null;
+
+    // Aceptar múltiples facturas ('facturas') y mantener compatibilidad con campo único ('factura')
+    const facturasMulti = formData.getAll('facturas');
+    const facturaUnica = formData.get('factura');
+    const archivosFactura: File[] = [...facturasMulti, ...(facturaUnica ? [facturaUnica] : [])].filter(
+      (f): f is File => f instanceof File && f.size > 0
+    );
+
     const carpetaRaw = (formData.get('carpeta') as string) || '';
     const carpetaLimpia = carpetaRaw.trim().slice(0, 60) || null;
 
@@ -298,10 +305,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const pesoTotal = archivoPedimento.size + (archivoFactura?.size || 0);
+    const pesoFacturas = archivosFactura.reduce((acc, f) => acc + f.size, 0);
+    const pesoTotal = archivoPedimento.size + pesoFacturas;
     if (pesoTotal > 4.2 * 1024 * 1024) {
       return NextResponse.json(
-        { error: 'Los archivos exceden 4 MB en conjunto. Comprime el PDF o sube las páginas principales.' },
+        { error: 'Los archivos exceden 4 MB en conjunto. Comprime los PDF o sube menos facturas a la vez.' },
         { status: 413 }
       );
     }
@@ -316,9 +324,8 @@ export async function POST(request: Request) {
       },
     ];
 
-    let tieneFactura = false;
-    if (archivoFactura && archivoFactura.size > 0) {
-      tieneFactura = true;
+    const tieneFactura = archivosFactura.length > 0;
+    for (const archivoFactura of archivosFactura) {
       const facturaBuffer = Buffer.from(await archivoFactura.arrayBuffer());
 
       if (esArchivoExcelOCsv(archivoFactura)) {
@@ -334,8 +341,10 @@ export async function POST(request: Request) {
       }
     }
 
+    const nombresFacturas = archivosFactura.map((f) => f.name).join(', ');
+
     const promptUsuario = tieneFactura
-      ? 'Analiza el PEDIMENTO adjunto (primer archivo) y haz un cruce exhaustivo contra la FACTURA COMERCIAL / COVE adjunta (segundo documento, en PDF/imagen o tabla Excel/CSV). Compara: 1) Número de factura/COVE y proveedor/importador, 2) Incoterm y moneda, 3) Valor comercial/total y conversión a Valor en Aduana e incrementables, 4) Partida por partida / SKU / cantidades / unidades de medida y descripciones. Evalúa también el bloque "riesgo_legal" (Datos Inexactos Anexo 19, Omisión de Contribuciones/Cuotas Compensatorias e Incumplimiento de RRNAs/PAMA) y genera el checklist de expediente.'
+      ? `Analiza el PEDIMENTO adjunto (primer archivo) y haz un cruce exhaustivo contra las ${archivosFactura.length} FACTURA(S) COMERCIAL(ES) / COVE adjunta(s) (${nombresFacturas}). Compara de forma consolidada: 1) Números de factura/COVE y proveedor/importador, 2) Incoterm y moneda, 3) Suma de valores comerciales vs. Valor en Aduana e incrementables, 4) Partidas, SKUs, cantidades y unidades de medida. Evalúa también el bloque "riesgo_legal" (Datos Inexactos Anexo 19, Omisión de Contribuciones/Cuotas Compensatorias e Incumplimiento de RRNAs/PAMA) y genera el checklist de expediente.`
       : 'Analiza el PEDIMENTO adjunto. Extrae sus datos principales, partidas y contribuciones, evalúa el bloque "riesgo_legal" (Datos Inexactos Anexo 19, Omisión de Contribuciones/Cuotas Compensatorias e Incumplimiento de RRNAs/PAMA) y genera el checklist de expediente electrónico (Art. 59 LA).';
 
     contenidos.push(promptUsuario);
@@ -343,24 +352,25 @@ export async function POST(request: Request) {
     const systemInstruction = `
 Eres un Auditor Senior de Comercio Exterior y Glosa Preventiva de Pedimentos en México (Ley Aduanera, Anexo 19 y Anexo 22 RGCE, Art. 59, 65, 151, 176, 178, 184 y 185 LA).
 
-Tu misión es extraer fielmente los datos del pedimento adjunto (y compararlo contra la factura comercial si fue adjuntada) para entregar una auditoría preventiva clara, ejecutiva y sin inventar cifras.
+Tu misión es extraer fielmente los datos del pedimento adjunto (y compararlo contra la(s) factura(s) comercial(es) si fueron adjuntadas) para entregar una auditoría preventiva clara, ejecutiva y sin inventar cifras.
 
 REGLAS ESTRICTAS:
 1. Si un campo no es legible o no aparece en el documento, coloca null o "No visible" — NUNCA inventes números ni RFCs.
 2. Extrae hasta las 15 partidas principales del pedimento. En cada fracción devuelve 8 dígitos (XXXX.XX.XX) y el NICO de 2 dígitos.
 3. En "hallazgos" clasifica cada observación por severidad:
-  - "Critico": Errores graves que detonan multa o PAMA (discrepancia de valor/incoterm/cantidad/SKU contra factura, fracción inválida, omisión de permiso/NOM evidente, omisión de impuestos/cuota compensatoria, falta de e-documents obligatorios).
-  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA / Anexo 19) o campos por validar (incrementables en cero con EXW/FOB, falta de MVE, identificadores por confirmar, diferencias menores).
+  - "Critico": Errores graves que detonan multa o PAMA (discrepancia real de valor/incoterm/cantidad/SKU contra factura, fracción inválida, omisión de permiso/NOM evidente, omisión de impuestos/cuota compensatoria, falta de e-documents obligatorios).
+  - "Advertencia": Riesgos de dato inexacto (Art. 184-III LA / Anexo 19) o campos por validar (incrementables en cero con EXW/FOB, falta de MVE, identificadores por confirmar).
   - "OK": Puntos importantes bien capturados y consistentes.
-3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es omisión de contribuciones. Clasifícalo como "OK" (o "Advertencia" menor solo si falta confirmar el C.O.O.).
-4. CRUCE PEDIMENTO VS. FACTURA COMERCIAL (cuando se adjunta factura):
+3.1. EXENCIÓN DE DTA POR TRATADOS (Regla 5.1.4 RGCE / Art. 49 LFD): Si las partidas declaran identificador "TL" con país de origen de un tratado que exenta DTA (T-MEC: USA/CAN, TLCUEM, Chile, Colombia, Costa Rica, El Salvador, Guatemala, Honduras, Nicaragua, Israel o Panamá), el DTA en $0.00 NO es omisión de contribuciones. Clasifícalo como "OK".
+4. CRUCE PEDIMENTO VS. FACTURAS COMERCIALES (cuando se adjuntan 1 o más facturas):
   - Pon "cruce_factura.realizado": true.
-  - Verifica monto total/valor comercial, Incoterm, moneda, número de factura/COVE, proveedor/importador y partidas/SKUs/cantidades/UM. Registra discrepancias en "cruce_factura.diferencias_detectadas" y en "hallazgos".
+  - Si hay varias facturas, súmalas y valida el total consolidado contra el pedimento y sus COVEs.
+  - En "cruce_factura.diferencias_detectadas" lista ÚNICAMENTE discrepancias o errores reales. Si todo coincide correctamente, deja "diferencias_detectadas": [] (arreglo vacío; NO pongas confirmaciones positivas aquí).
 5. SEMÁFORO DE RIESGO LEGAL ("riesgo_legal") — Evalúa las 3 causales de multa de la Ley Aduanera:
-  - "datos_inexactos" (Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE): Nivel Verde si no hay errores de captura/Anexo 19; Amarillo si hay datos incompletos o por validar; Rojo si hay error comprobado en clave, UMT, valor, país, RFC o cruce vs. factura. Multa orientativa base: $2,330 MXN por pedimento afectado (0 si es Verde).
-  - "omision_contribuciones_cc" (Art. 176 fr. I y Art. 178 fr. I LA): Evalúa subvaluación, incrementables omitidos, tasa IGI/IVA mal aplicada o posible omisión de Cuotas Compensatorias (ej. China/Asia en acero, textil, calzado, cerámica). Multa orientativa: 130% de la contribución omitida estimada en MXN (0 si no hay monto determinable o es Verde).
-  - "incumplimiento_rrnas" (Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA): Evalúa omisión de NOMs, permisos previos, COFEPRIS, SEMARNAT, padrones o avisos automáticos. Marca "riesgo_pama": true si falta una RRNA no comercial/permiso. Multa orientativa: 2% del valor comercial si es NOM de información comercial; 70% del valor comercial si es permiso/RRNA crítica (0 si es Verde).
-6. En "checklist_expediente" evalúa los documentos clave del Art. 59 LA (Pedimento, Factura/COVE, Documento de Transporte, MVE, Certificado de Origen si aplica, NOMs/RRNAs, Comprobante de pago).
+  - "datos_inexactos" (Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE): Nivel Verde si no hay errores de captura/Anexo 19 (multa = 0); Amarillo si hay datos incompletos o por validar; Rojo SOLO si hay error comprobado en clave, UMT, valor, país, RFC o cruce vs. factura (multa orientativa base: $2,330 MXN).
+  - "omision_contribuciones_cc" (Art. 176 fr. I y Art. 178 fr. I LA): Evalúa subvaluación, incrementables omitidos, tasa IGI/IVA mal aplicada o posible omisión de Cuotas Compensatorias. Multa orientativa: 130% de la contribución omitida estimada en MXN (0 si es Verde o no hay omisión cuantificable).
+  - "incumplimiento_rrnas" (Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA): Evalúa omisión de NOMs, permisos previos, COFEPRIS, SEMARNAT, padrones o avisos automáticos. Marca "riesgo_pama": true solo si falta una RRNA no comercial/permiso obligatorio. Multa orientativa: 2% del valor comercial si es NOM de información comercial; 70% del valor comercial si es permiso/RRNA crítica (0 si es Verde).
+6. En "checklist_expediente" evalúa los documentos clave del Art. 59 LA (Pedimento, Factura(s)/COVE, Documento de Transporte, MVE, Certificado de Origen si aplica, NOMs/RRNAs, Comprobante de pago).
 7. Responde ÚNICAMENTE con JSON válido con esta estructura exacta (sin markdown):
 {
   "resumen_ejecutivo": "Diagnóstico general en 2 o 3 líneas sobre la salud del pedimento.",
@@ -539,18 +549,18 @@ REGLAS ESTRICTAS:
       }
 
       const nomsOficiales = exacto
-        ? (exacto.regulaciones_nom || []).map((n) => n.norma_referencia).filter(Boolean) as string[]
+        ? ((exacto.regulaciones_nom || []).map((n) => n.norma_referencia).filter(Boolean) as string[])
         : [];
 
-      // Verificar si TIGIE exige NOM/RRNA y no se observan identificadores comunes de cumplimiento/exención
-      const tieneIdNom = identificadores.some((id: string) => ['EN', 'NM', 'PB', 'XP', 'C1', 'C2'].includes(id));
+      const tieneIdNom = identificadores.some((id: string) =>
+        ['EN', 'ENOM', 'NM', 'PB', 'XP', 'C1', 'C2'].includes(id)
+      );
       if (nomsOficiales.length > 0 && !tieneIdNom) {
         partidasConNomSinIdentificador.push(
           `Partida ${p?.secuencia || idx + 1} (${formatearFraccion(f8)}): verificar ${nomsOficiales.slice(0, 2).join(', ')}`
         );
       }
 
-      // Alerta preventiva de Cuotas Compensatorias para orígenes/capítulos sensibles
       if (
         (paisOrigen === 'CHN' || paisOrigen === 'CN' || paisOrigen.includes('CHINA')) &&
         CAPITULOS_CUOTA_COMPENSATORIA.has(capitulo)
@@ -670,14 +680,25 @@ REGLAS ESTRICTAS:
       nivelDatosInexactos = elevarNivel(nivelDatosInexactos, 'Amarillo');
       hallazgosDatosInexactos.push('Diferencia aritmética detectada en el cálculo del Valor en Aduana.');
     }
-    if (cruceFacturaNormalizado.diferencias_detectadas.length > 0) {
+
+    // Solo escalar a Rojo por cruce de factura si existe discrepancia real en valor, incoterm o moneda
+    const hayDiscrepanciaRealFactura =
+      cruceFacturaNormalizado.realizado &&
+      (cruceFacturaNormalizado.coincide_valor === false ||
+        cruceFacturaNormalizado.coincide_incoterm === false ||
+        cruceFacturaNormalizado.coincide_moneda === false);
+
+    if (hayDiscrepanciaRealFactura) {
       nivelDatosInexactos = elevarNivel(nivelDatosInexactos, 'Rojo');
       if (hallazgosDatosInexactos.length === 0) {
-        hallazgosDatosInexactos.push('Discrepancias detectadas en el cruce Pedimento vs. Factura Comercial.');
+        hallazgosDatosInexactos.push('Discrepancia en valor, incoterm o moneda al cruzar Pedimento vs. Factura(s).');
       }
     }
 
-    let multaDatosInexactos = Math.max(0, Math.round(aNumero(rlRaw?.datos_inexactos?.multa_estimada_mxn)));
+    let multaDatosInexactos =
+      nivelDatosInexactos === 'Verde'
+        ? 0
+        : Math.max(0, Math.round(aNumero(rlRaw?.datos_inexactos?.multa_estimada_mxn)));
     if (nivelDatosInexactos !== 'Verde' && multaDatosInexactos === 0) {
       multaDatosInexactos = 2330; // Piso referencial Art. 185 fr. II LA por pedimento
     }
@@ -700,8 +721,11 @@ REGLAS ESTRICTAS:
     }
 
     const contribOmitida = Math.max(0, Math.round(aNumero(rlRaw?.omision_contribuciones_cc?.contribucion_omitida_estimada_mxn)));
-    let multaOmision = Math.max(0, Math.round(aNumero(rlRaw?.omision_contribuciones_cc?.multa_estimada_mxn)));
-    if (multaOmision === 0 && contribOmitida > 0) {
+    let multaOmision =
+      nivelOmision === 'Verde'
+        ? 0
+        : Math.max(0, Math.round(aNumero(rlRaw?.omision_contribuciones_cc?.multa_estimada_mxn)));
+    if (nivelOmision !== 'Verde' && multaOmision === 0 && contribOmitida > 0) {
       multaOmision = Math.round(contribOmitida * 1.3); // 130% mínimo Art. 178 fr. I LA
     }
 
@@ -717,7 +741,10 @@ REGLAS ESTRICTAS:
       hallazgosRrnas.push(...partidasConNomSinIdentificador.slice(0, 3));
     }
 
-    let multaRrnas = Math.max(0, Math.round(aNumero(rlRaw?.incumplimiento_rrnas?.multa_estimada_mxn)));
+    let multaRrnas =
+      nivelRrnas === 'Verde'
+        ? 0
+        : Math.max(0, Math.round(aNumero(rlRaw?.incumplimiento_rrnas?.multa_estimada_mxn)));
     if (nivelRrnas === 'Rojo' && multaRrnas === 0 && valorComercialMxn > 0) {
       multaRrnas = Math.round(valorComercialMxn * (riesgoPama ? 0.7 : 0.02));
     }
@@ -783,7 +810,8 @@ REGLAS ESTRICTAS:
       carpeta: carpetaLimpia,
       archivos_analizados: {
         pedimento: archivoPedimento.name,
-        factura: archivoFactura?.name || null,
+        factura: nombresFacturas || null,
+        facturas: archivosFactura.map((f) => f.name),
       },
     };
 
@@ -801,7 +829,7 @@ REGLAS ESTRICTAS:
         estatus_general: auditoria?.estatus_general || 'Con Observaciones',
         calificacion_cumplimiento: califNum,
         archivo_pedimento: archivoPedimento.name,
-        archivo_factura: archivoFactura?.name || null,
+        archivo_factura: nombresFacturas || null,
         reporte_completo: reporteCompleto,
       })
       .select('id')
