@@ -630,7 +630,7 @@ ${JSON.stringify(catalogoParaPrompt)}
 REGLAS:
 1. Idioma en español técnico aduanero; conserva SKUs/modelos; reporta "idioma_detectado".
 2. Cita Reglas Generales (1-6) y Notas aplicables. Si faltan datos clave, pon "nivel_confianza": "Medio" o "Bajo" y detállalos en "alertas_riesgo".
-3. IVA ("16%" o "0%" según Art. 2-A LIVA). No pidas permisos fitosanitarios/SENASICA si el producto procesado/envasado está exento. Si IGI general es "Exento (0%)", no sugieras C.O.O. para rebajar IGI (salvo exención DTA T-MEC).
+3. IVA ("16%" o "0%" según Art. 2-A LIVA). No pidas permisos fitosanitarios/SENASICA si el producto procesado/envasado está exento. En "documentos_carpeta" NUNCA menciones tratados inexistentes en México (ej. NO existe TLC México-Corea ni México-China); cita únicamente tratados vigentes reales (T-MEC, TLCUEM, CPTPP, Alianza del Pacífico, AAE México-Japón, etc.) y NO sugieras Certificado de Origen si el IGI general ya es "Exento (0%)", salvo que aplique exención de DTA bajo un tratado vigente real.
 4. Incluye "riesgo_legal" preventivo (Verde | Amarillo | Rojo) evaluando:
    - "datos_inexactos" (Anexo 19 / Art. 184-III LA): si faltan datos técnicos (composición, marca/modelo, uso, UMT) que causen error al capturar pedimento.
    - "omision_contribuciones_cc" (Art. 176-I y 178-I LA): riesgo de cuotas compensatorias (ej. China/Asia en textil, calzado, acero, cerámica) o aplicación indebida de TLC/IGI.
@@ -824,7 +824,14 @@ Responde ÚNICAMENTE con JSON válido:
     } else if (datosFaltantes.length > 0 || confianzaLower.includes('medio')) {
       nivelDatos = elevarNivel(nivelDatos, 'Amarillo');
       if (datosFaltantes.length > 0) {
-        puntosDatos.push(`Confirmar datos técnicos clave: ${datosFaltantes.slice(0, 3).join(', ')}.`);
+        const faltantesCortos = datosFaltantes
+          .slice(0, 3)
+          .map((d) => String(d).replace(/\s*\([^)]*\)/g, '').trim().slice(0, 45))
+          .filter(Boolean)
+          .join(', ');
+        if (faltantesCortos) {
+          puntosDatos.push(`Confirmar datos técnicos: ${faltantesCortos}.`);
+        }
       }
     }
 

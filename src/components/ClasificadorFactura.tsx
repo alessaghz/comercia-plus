@@ -17,6 +17,8 @@ import {
   Plus,
   Calculator,
   EyeOff,
+  Scale,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface ClasificadorFacturaProps {
@@ -79,6 +81,29 @@ export default function ClasificadorFactura({
     if (/exent|^ex\.?$|prohibid/i.test(limpio)) return 0;
     const match = limpio.match(/(\d+(\.\d+)?)/);
     return match ? parseFloat(match[1]) / 100 : 0;
+  };
+
+  const getEstilosSemaforo = (nivel?: string) => {
+    const limpio = String(nivel || '').toLowerCase();
+    if (limpio === 'rojo') {
+      return {
+        card: 'bg-rose-50/80 border-rose-200 border-t-4 border-t-rose-600',
+        badge: 'bg-rose-600 text-white',
+        label: 'Riesgo Alto',
+      };
+    }
+    if (limpio === 'amarillo') {
+      return {
+        card: 'bg-amber-50/80 border-amber-200 border-t-4 border-t-amber-500',
+        badge: 'bg-amber-500 text-white',
+        label: 'Por Validar',
+      };
+    }
+    return {
+      card: 'bg-emerald-50/60 border-emerald-200 border-t-4 border-t-emerald-600',
+      badge: 'bg-emerald-600 text-white',
+      label: 'Sin Riesgo',
+    };
   };
 
   const agregarArchivos = (
@@ -515,12 +540,12 @@ export default function ClasificadorFactura({
 
       {/* REPORTE DE PRE-CLASIFICACIÓN MULTI-PARTIDA */}
       {resultado && (
-        <section className="print-sheet rounded-2xl bg-white text-slate-900 p-6 sm:p-8 shadow-md border border-slate-200 space-y-6">
+        <section className="print-sheet rounded-2xl bg-white text-slate-900 p-6 sm:p-8 print:p-4 shadow-md border border-slate-200 space-y-6 print:space-y-4">
           {/* ENCABEZADO CORPORATIVO */}
-          <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="print-avoid-break rounded-xl bg-[#1E3A8A] text-white p-5 print:p-4 flex flex-col sm:flex-row print:flex-row sm:items-center print:items-center justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-lg sm:text-xl font-bold tracking-tight">
+                <h2 className="text-lg sm:text-xl print:text-base font-bold tracking-tight">
                   Pre-Clasificación de Factura Comercial
                 </h2>
                 {resultado.idioma_detectado &&
@@ -554,8 +579,8 @@ export default function ClasificadorFactura({
               </div>
             </div>
 
-            <div className="sm:text-right shrink-0">
-              <div className="text-2xl font-extrabold font-mono">
+            <div className="sm:text-right print:text-right shrink-0">
+              <div className="text-2xl print:text-xl font-extrabold font-mono">
                 ${formatMoney(resultado.datos_factura?.total_factura)}{' '}
                 <span className="text-sm font-bold text-blue-200">
                   {resultado.datos_factura?.moneda || 'USD'}
@@ -569,18 +594,18 @@ export default function ClasificadorFactura({
           </div>
 
           {/* KPI RESUMEN DE VALIDACIÓN Y TRATADOS */}
-          <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 p-3.5">
+          <div className="print-avoid-break grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-3 print:gap-2">
+            <div className="rounded-xl bg-blue-50/70 border border-blue-200/80 p-3.5 print:p-2.5">
               <div className="text-[10px] font-bold text-blue-700 uppercase">Validación TIGIE 2026</div>
-              <div className="text-lg font-extrabold text-slate-900 mt-0.5">
+              <div className="text-lg print:text-base font-extrabold text-slate-900 mt-0.5">
                 {resultado.resumen?.validados_tigie} / {resultado.resumen?.total_partidas}
               </div>
               <div className="text-[11px] text-slate-500">Fracciones vigentes en BD</div>
             </div>
 
-            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3.5">
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3.5 print:p-2.5">
               <div className="text-[10px] font-bold text-emerald-700 uppercase">Con Tratado (TLC)</div>
-              <div className="text-lg font-extrabold text-emerald-800 mt-0.5">
+              <div className="text-lg print:text-base font-extrabold text-emerald-800 mt-0.5">
                 {resultado.resumen?.partidas_con_tratado} partidas
               </div>
               <div className="text-[11px] font-mono text-emerald-700">
@@ -588,9 +613,9 @@ export default function ClasificadorFactura({
               </div>
             </div>
 
-            <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-3.5">
+            <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-3.5 print:p-2.5">
               <div className="text-[10px] font-bold text-amber-700 uppercase">Tarifa General</div>
-              <div className="text-lg font-extrabold text-amber-800 mt-0.5">
+              <div className="text-lg print:text-base font-extrabold text-amber-800 mt-0.5">
                 {resultado.resumen?.partidas_tarifa_general} partidas
               </div>
               <div className="text-[11px] font-mono text-amber-700">
@@ -598,7 +623,7 @@ export default function ClasificadorFactura({
               </div>
             </div>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 print:p-2.5">
               <div className="text-[10px] font-bold text-slate-500 uppercase">Certificado (C.O.O.)</div>
               <div className="text-sm font-extrabold text-slate-900 mt-1 truncate">
                 {resultado.analisis_coo?.tratado_detectado || 'No adjunto'}
@@ -608,6 +633,184 @@ export default function ClasificadorFactura({
               </div>
             </div>
           </div>
+
+          {/* SEMÁFORO PREVENTIVO DE RIESGO LEGAL CONSOLIDADO (LEY ADUANERA) */}
+          {resultado.riesgo_legal && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 print:p-3 space-y-3 print:space-y-2">
+              <div className="print-avoid-break flex flex-col sm:flex-row print:flex-row sm:items-center print:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                    <Scale className="w-4 h-4 text-indigo-700" />
+                    Semáforo Preventivo de Riesgo Legal Consolidado (Ley Aduanera)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Evaluación previa al despacho de todas las partidas frente a las 3 principales causales de multa y embargo precautorio.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 print:grid-cols-3 gap-3 print:gap-2">
+                {/* 1. DATOS INEXACTOS */}
+                {(() => {
+                  const item = resultado.riesgo_legal.datos_inexactos || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                    ? item.puntos_preventivos
+                    : [];
+                  return (
+                    <div
+                      className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                            1. Datos Inexactos
+                            <span className="block text-[10px] font-semibold text-slate-500">
+                              Anexo 19 RGCE
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                        {puntos.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                            {puntos.map((p, i) => (
+                              <li key={i}>{p}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] print:text-[10px] text-slate-700">
+                            Partidas consistentes en valor, origen y catálogo TIGIE 2026.
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                        <div className="text-[10px] font-bold text-slate-800">
+                          Multa ref.: {item.multa_referencial || 'Sin riesgo aparente'}
+                        </div>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                          {item.fundamento || 'Art. 184 fr. III y 185 fr. II LA'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 2. OMISIÓN DE IMPUESTOS Y CUOTAS COMPENSATORIAS */}
+                {(() => {
+                  const item = resultado.riesgo_legal.omision_contribuciones_cc || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                    ? item.puntos_preventivos
+                    : [];
+                  return (
+                    <div
+                      className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                            2. Omisión de Impuestos y CC
+                            <span className="block text-[10px] font-semibold text-slate-500">
+                              IGI · IVA · Cuotas Comp.
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                        {item.aplica_cuota_compensatoria_posible && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-200/90 text-amber-950 text-[10px] font-extrabold">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Validar Cuota Compensatoria</span>
+                          </div>
+                        )}
+                        {puntos.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                            {puntos.map((p, i) => (
+                              <li key={i}>{p}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] print:text-[10px] text-slate-700">
+                            Sin alertas específicas de omisión arancelaria o cuotas compensatorias.
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                        <div className="text-[10px] font-bold text-slate-800">
+                          Multa ref.: {item.multa_referencial || '130% a 150% contrib. omitida'}
+                        </div>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                          {item.fundamento || 'Art. 176 fr. I y 178 fr. I LA'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 3. INCUMPLIMIENTO DE RRNAS / RIESGO PAMA */}
+                {(() => {
+                  const item = resultado.riesgo_legal.incumplimiento_rrnas || {};
+                  const st = getEstilosSemaforo(item.nivel);
+                  const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                    ? item.puntos_preventivos
+                    : [];
+                  return (
+                    <div
+                      className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                            3. Incumplimiento de RRNAs
+                            <span className="block text-[10px] font-semibold text-slate-500">
+                              NOMs · Permisos · PAMA
+                            </span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                        {item.riesgo_pama && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                            <ShieldAlert className="w-3 h-3 shrink-0" />
+                            <span>Alerta: Riesgo de PAMA (Art. 151 LA)</span>
+                          </div>
+                        )}
+                        {puntos.length > 0 ? (
+                          <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                            {puntos.map((p, i) => (
+                              <li key={i}>{p}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] print:text-[10px] text-slate-700">
+                            Sin permisos previos ni NOMs críticas precargadas para las partidas analizadas.
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                        <div className="text-[10px] font-bold text-slate-800">
+                          Multa ref.: {item.multa_referencial || '70% a 100% / 2%–10% NOM'}
+                        </div>
+                        <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                          {item.fundamento || 'Art. 176 fr. II, 178 fr. IV y 151 fr. II LA'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
 
           {/* RESUMEN DE C.O.O. SI EXISTE */}
           {resultado.analisis_coo?.presente && resultado.analisis_coo?.observaciones && (

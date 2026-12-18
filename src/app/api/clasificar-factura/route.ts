@@ -20,6 +20,28 @@ const MODELOS = Array.from(
 
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Capítulos TIGIE con alta incidencia de Cuotas Compensatorias (ej. China / Asia)
+const CAPITULOS_CUOTA_COMPENSATORIA = new Set([
+  '52', '54', '55', '58', '60', '61', '62', '63', '64', // Textiles, confección y calzado
+  '69', '70', // Cerámica y vidrio
+  '72', '73', '76', // Acero, hierro y aluminio
+  '83', '87', '95', // Herrajes, bicicletas y juguetes
+]);
+
+type NivelRiesgo = 'Verde' | 'Amarillo' | 'Rojo';
+
+function normalizarNivel(valor: any): NivelRiesgo {
+  const txt = String(valor || '').toLowerCase();
+  if (txt.includes('rojo') || txt.includes('alto') || txt.includes('crit')) return 'Rojo';
+  if (txt.includes('amarill') || txt.includes('medi') || txt.includes('adv')) return 'Amarillo';
+  return 'Verde';
+}
+
+function elevarNivel(actual: NivelRiesgo, minimo: NivelRiesgo): NivelRiesgo {
+  const peso: Record<NivelRiesgo, number> = { Verde: 0, Amarillo: 1, Rojo: 2 };
+  return peso[minimo] > peso[actual] ? minimo : actual;
+}
+
 interface PerfilUsuario {
   id: string;
   email: string | null;
@@ -278,18 +300,22 @@ export async function POST(request: Request) {
 
     const contextoNotas = notas ? `\nNotas: "${notas}"` : '';
     contenidos.push(
-      `Clasifica todas las mercancías para importación en México (LIGIE / TIGIE 2026), agrupando artículos homogéneos con mismo origen/fracción y cruzando contra C.O.O. si existe.${contextoNotas}`
+      `Clasifica todas las mercancías para importación en México (LIGIE / TIGIE 2026), agrupando artículos homogéneos con mismo origen/fracción, cruzando contra C.O.O. si existe y evaluando el semáforo preventivo de "riesgo_legal" consolidado.${contextoNotas}`
     );
 
     const systemInstruction = `
-Perito clasificador aduanal experto en LIGIE / TIGIE 2026 y Tratados Comerciales de México (T-MEC, TLCUEM, CPTPP, Alianza del Pacífico, etc.).
+Perito clasificador aduanal experto en LIGIE / TIGIE 2026 y Tratados Comerciales de México (T-MEC, TLCUEM, CPTPP, Alianza del Pacífico, AAE México-Japón, etc.).
 
 REGLAS:
 1. Traduce internamente cualquier idioma (EN, ZH, JA, KO, DE, IT, etc.) y responde TODO en español técnico aduanero mexicano, conservando SKUs/estilos. Indica "idioma_detectado".
 2. Agrupa en una partida renglones de igual naturaleza, fracción LIGIE y país de origen (sumando cantidad y valor). NUNCA mezcles distinto país de origen en el mismo grupo. Máx. 25 grupos cubriendo el 100% del valor.
 3. Asigna fracción mexicana ("XXXX.XX.XX") y NICO ("XX") de TIGIE 2026; no copies ciegamente HTS extranjeros.
-4. C.O.O. / Tratados: Marca "aplica_tratado": true solo si el origen y SKU/HTS están cubiertos en un C.O.O. vigente. En T-MEC, el Blanket Period aplica a la fecha de entrada a México (pedimento): si la factura es ligeramente anterior por tránsito, pon "aplica_tratado": true y anota verificar fecha de entrada en "alerta_partida". Sin TLC vigente o sin cobertura en C.O.O. (ej. CN), pon "aplica_tratado": false y "tratado_aplicable": "Tarifa General".
-5. Sé conciso y directo (1 línea por sustento/alerta).
+4. C.O.O. / Tratados: Marca "aplica_tratado": true solo si el origen y SKU/HTS están cubiertos en un C.O.O. vigente bajo un tratado REAL de México (NUNCA menciones TLCs inexistentes como México-Corea o México-China). En T-MEC, el Blanket Period aplica a la fecha de entrada a México (pedimento): si la factura es ligeramente anterior por tránsito, pon "aplica_tratado": true y anota verificar fecha de entrada en "alerta_partida". Sin TLC vigente o sin cobertura en C.O.O. (ej. CN), pon "aplica_tratado": false y "tratado_aplicable": "Tarifa General".
+5. Incluye "riesgo_legal" preventivo consolidado para toda la factura (Verde | Amarillo | Rojo, máx. 2 puntos cortos por rubro):
+   - "datos_inexactos" (Anexo 19 / Art. 184-III LA): descripciones genéricas, falta de composición/origen o conversión UMT (ej. YD a M2/KG).
+   - "omision_contribuciones_cc" (Art. 176-I y 178-I LA): cuotas compensatorias posibles (ej. China/Asia en textil, calzado, acero, cerámica), precios estimados o aplicación indebida de TLC.
+   - "incumplimiento_rrnas" (Art. 176-II, 178-IV y 151-II LA): NOMs comerciales (2%–10%) o permisos previos/COFEPRIS/SEMARNAT/padrones sectoriales ("riesgo_pama": true, 70%–100%).
+6. Sé conciso y directo (1 línea por sustento/alerta).
 
 Responde ÚNICAMENTE con JSON válido:
 {
@@ -310,6 +336,22 @@ Responde ÚNICAMENTE con JSON válido:
     "vigencia": "",
     "estatus_validez": "",
     "observaciones": ""
+  },
+  "riesgo_legal": {
+    "datos_inexactos": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "puntos_preventivos": []
+    },
+    "omision_contribuciones_cc": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "aplica_cuota_compensatoria_posible": false,
+      "puntos_preventivos": []
+    },
+    "incumplimiento_rrnas": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "riesgo_pama": false,
+      "puntos_preventivos": []
+    }
   },
   "partidas": [
     {
@@ -398,6 +440,17 @@ Responde ÚNICAMENTE con JSON válido:
     let valorConTratado = 0;
     let valorTarifaGeneral = 0;
 
+    // Acumuladores determinísticos para el Semáforo de Riesgo Legal
+    let sinCoincidenciaTigie = 0;
+    let soloSubpartidaCount = 0;
+    let confianzaBajaCount = 0;
+    let sinOrigenCount = 0;
+    const partidasSensiblesCC: string[] = [];
+    const nomsDetectadasSet = new Set<string>();
+    let hayRegulacionPamaBD = false;
+
+    const regexPama = /cofepris|semarnat|sader|senasica|sedena|permiso\s*previo|aviso\s*autom|padr[oó]n|sanitar|zoosanitar|fitosanitar|cuota|cupo/i;
+
     const partidasEnriquecidas = partidasIA.map((p, idx) => {
       const f8 = String(p?.fraccion_sugerida || '').replace(/\D/g, '').slice(0, 8);
       const n2 = String(p?.nico_sugerido || '00').replace(/\D/g, '').slice(-2).padStart(2, '0');
@@ -417,7 +470,13 @@ Responde ÚNICAMENTE con JSON válido:
         }
       }
 
-      if (validadoExacto) validadosTigie++;
+      if (validadoExacto) {
+        validadosTigie++;
+      } else if (filaOficial) {
+        soloSubpartidaCount++;
+      } else {
+        sinCoincidenciaTigie++;
+      }
 
       const valorPartida = aNumero(p?.valor_total);
       const aplicaTratado = Boolean(p?.aplica_tratado);
@@ -429,15 +488,45 @@ Responde ÚNICAMENTE con JSON válido:
         valorTarifaGeneral += valorPartida;
       }
 
-      const nomsOficiales = (filaOficial?.regulaciones_nom || [])
-        .map((n) => n.norma_referencia)
-        .filter((n): n is string => Boolean(n && n.trim()));
+      const paisOrigen = String(p?.pais_origen || 'N/D').trim().toUpperCase();
+      if (!paisOrigen || paisOrigen === 'N/D' || paisOrigen === 'DESCONOCIDO') {
+        sinOrigenCount++;
+      }
+
+      const confianzaFinal = validadoExacto ? (p?.confianza || 'Alto') : 'Medio';
+      if (String(confianzaFinal).toLowerCase().includes('bajo')) {
+        confianzaBajaCount++;
+      }
+
+      const capituloPartida = (filaOficial?.capitulo || f8.slice(0, 2)).padStart(2, '0');
+      const esOrigenChina = paisOrigen === 'CN' || paisOrigen === 'CHN' || paisOrigen.includes('CHINA');
+      if (esOrigenChina && CAPITULOS_CUOTA_COMPENSATORIA.has(capituloPartida)) {
+        const fraccMostrar = filaOficial ? formatearFraccion(filaOficial.fraccion) : (p?.fraccion_sugerida || f8);
+        partidasSensiblesCC.push(`Grupo ${p?.numero_grupo || idx + 1} (${fraccMostrar}, origen ${paisOrigen})`);
+      }
+
+      const regulacionesBD = filaOficial?.regulaciones_nom || [];
+      const nomsOficiales: string[] = [];
+      for (const reg of regulacionesBD) {
+        if (reg.norma_referencia && reg.norma_referencia.trim()) {
+          nomsOficiales.push(reg.norma_referencia.trim());
+          nomsDetectadasSet.add(reg.norma_referencia.trim());
+        }
+        if (regexPama.test(`${reg.norma_referencia || ''} ${reg.tipo_regulacion || ''} ${reg.descripcion_cumplimiento || ''}`)) {
+          hayRegulacionPamaBD = true;
+        }
+      }
+
+      const alertaPartida = String(p?.alerta_partida || '').trim();
+      if (alertaPartida && regexPama.test(alertaPartida)) {
+        hayRegulacionPamaBD = true;
+      }
 
       return {
         numero_grupo: p?.numero_grupo || idx + 1,
         skus_incluidos: String(p?.skus_incluidos || '').trim(),
         descripcion_es: String(p?.descripcion_es || '').trim(),
-        pais_origen: String(p?.pais_origen || 'N/D').trim().toUpperCase(),
+        pais_origen: paisOrigen,
         cantidad_total: aNumero(p?.cantidad_total),
         unidad_comercial: String(p?.unidad_comercial || '').trim(),
         valor_total: valorPartida,
@@ -451,18 +540,133 @@ Responde ÚNICAMENTE con JSON válido:
         validado_tigie: validadoExacto,
         sugerencia_subpartida: !validadoExacto && Boolean(filaOficial),
         sustento_breve: String(p?.sustento_breve || '').trim(),
-        confianza: validadoExacto ? (p?.confianza || 'Alto') : 'Medio',
+        confianza: confianzaFinal,
         aplica_tratado: aplicaTratado,
         tratado_aplicable: String(
           p?.tratado_aplicable || (aplicaTratado ? 'Preferencial' : 'Tarifa General')
         ).trim(),
-        alerta_partida: String(p?.alerta_partida || '').trim(),
+        alerta_partida: alertaPartida,
       };
     });
 
     const datosFactura = iaData?.datos_factura || {};
     const totalCalculado = partidasEnriquecidas.reduce((acc, p) => acc + p.valor_total, 0);
     const totalFactura = aNumero(datosFactura.total_factura) || Number(totalCalculado.toFixed(2));
+
+    // =========================================================================
+    // REFUERZO DETERMINÍSTICO DEL SEMÁFORO DE RIESGO LEGAL CONSOLIDADO (0 TOKENS)
+    // =========================================================================
+    const rlRaw = iaData?.riesgo_legal || {};
+    const cooEstatusLower = String(iaData?.analisis_coo?.estatus_validez || '').toLowerCase();
+
+    // 1. Datos Inexactos (Anexo 19 RGCE / Art. 184-III y 185-II LA)
+    let nivelDatos = normalizarNivel(rlRaw?.datos_inexactos?.nivel);
+    const puntosDatos: string[] = Array.isArray(rlRaw?.datos_inexactos?.puntos_preventivos)
+      ? [...rlRaw.datos_inexactos.puntos_preventivos]
+      : [];
+
+    if (sinCoincidenciaTigie > 0 || confianzaBajaCount > 0) {
+      nivelDatos = elevarNivel(nivelDatos, 'Rojo');
+      if (sinCoincidenciaTigie > 0) {
+        puntosDatos.unshift(`${sinCoincidenciaTigie} grupo(s) sin coincidencia directa en TIGIE 2026: validar fracción antes de capturar pedimento.`);
+      }
+    } else if (soloSubpartidaCount > 0 || sinOrigenCount > 0) {
+      nivelDatos = elevarNivel(nivelDatos, 'Amarillo');
+      if (soloSubpartidaCount > 0) {
+        puntosDatos.push(`${soloSubpartidaCount} grupo(s) con sugerencia por subpartida: confirmar fracción y NICO exactos.`);
+      }
+      if (sinOrigenCount > 0) {
+        puntosDatos.push(`${sinOrigenCount} grupo(s) sin país de origen explícito en factura.`);
+      }
+    }
+
+    if (totalFactura > 0 && Math.abs(totalCalculado - totalFactura) > Math.max(10, totalFactura * 0.02)) {
+      nivelDatos = elevarNivel(nivelDatos, 'Amarillo');
+      puntosDatos.push(
+        `Diferencia entre suma de partidas ($${totalCalculado.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) y total factura ($${totalFactura.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`
+      );
+    }
+
+    // 2. Omisión de Impuestos y Cuotas Compensatorias (Art. 176-I y 178-I LA)
+    let nivelOmision = normalizarNivel(rlRaw?.omision_contribuciones_cc?.nivel);
+    const puntosOmision: string[] = Array.isArray(rlRaw?.omision_contribuciones_cc?.puntos_preventivos)
+      ? [...rlRaw.omision_contribuciones_cc.puntos_preventivos]
+      : [];
+    let aplicaCC = Boolean(rlRaw?.omision_contribuciones_cc?.aplica_cuota_compensatoria_posible);
+
+    if (partidasSensiblesCC.length > 0) {
+      aplicaCC = true;
+      nivelOmision = elevarNivel(nivelOmision, 'Amarillo');
+      puntosOmision.push(
+        `Validar Cuotas Compensatorias vigentes en DOF para: ${partidasSensiblesCC.slice(0, 3).join(', ')}.`
+      );
+    }
+
+    if (partidasConTratado > 0 && partidasTarifaGeneral > 0) {
+      nivelOmision = elevarNivel(nivelOmision, 'Amarillo');
+      if (!puntosOmision.some((p) => p.toLowerCase().includes('origen'))) {
+        puntosOmision.push(
+          `Factura con orígenes mixtos (${partidasConTratado} grupos TLC vs. ${partidasTarifaGeneral} Tarifa General): segregar partidas en pedimento.`
+        );
+      }
+    }
+
+    if (archivosCoo.length > 0 && partidasConTratado > 0 && cooEstatusLower.includes('inválid')) {
+      nivelOmision = elevarNivel(nivelOmision, 'Rojo');
+      puntosOmision.unshift('El C.O.O. adjunto presenta observaciones de validez: no aplicar preferencia arancelaria sin corrección.');
+    }
+
+    // 3. Incumplimiento de RRNAs y NOMs (Art. 176-II, 178-IV y 151-II LA - PAMA)
+    let nivelRrnas = normalizarNivel(rlRaw?.incumplimiento_rrnas?.nivel);
+    const puntosRrnas: string[] = Array.isArray(rlRaw?.incumplimiento_rrnas?.puntos_preventivos)
+      ? [...rlRaw.incumplimiento_rrnas.puntos_preventivos]
+      : [];
+    let riesgoPama = Boolean(rlRaw?.incumplimiento_rrnas?.riesgo_pama) || hayRegulacionPamaBD;
+
+    if (riesgoPama) {
+      nivelRrnas = elevarNivel(nivelRrnas, 'Rojo');
+    } else if (nomsDetectadasSet.size > 0) {
+      nivelRrnas = elevarNivel(nivelRrnas, 'Amarillo');
+    }
+
+    if (nomsDetectadasSet.size > 0 && puntosRrnas.length === 0) {
+      const listaNoms = Array.from(nomsDetectadasSet).slice(0, 4).join(', ');
+      puntosRrnas.push(`Acreditar cumplimiento o exención (ej. ENOM) para: ${listaNoms}.`);
+    }
+
+    const riesgoLegalNormalizado = {
+      datos_inexactos: {
+        nivel: nivelDatos,
+        puntos_preventivos: Array.from(new Set(puntosDatos)).slice(0, 3),
+        fundamento: 'Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE',
+        multa_referencial:
+          nivelDatos === 'Verde'
+            ? 'Sin riesgo aparente ($0)'
+            : '~$2,330 a $3,310 MXN por pedimento',
+      },
+      omision_contribuciones_cc: {
+        nivel: nivelOmision,
+        aplica_cuota_compensatoria_posible: aplicaCC,
+        puntos_preventivos: Array.from(new Set(puntosOmision)).slice(0, 3),
+        fundamento: 'Art. 176 fr. I y Art. 178 fr. I LA',
+        multa_referencial:
+          nivelOmision === 'Verde'
+            ? 'Sin indicios de omisión'
+            : '130% a 150% de contribuciones omitidas',
+      },
+      incumplimiento_rrnas: {
+        nivel: nivelRrnas,
+        riesgo_pama: riesgoPama,
+        puntos_preventivos: Array.from(new Set(puntosRrnas)).slice(0, 3),
+        fundamento: 'Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA',
+        multa_referencial:
+          nivelRrnas === 'Verde'
+            ? 'Sin RRNAs críticas detectadas'
+            : riesgoPama
+              ? '70% a 100% valor comercial + PAMA'
+              : '2% a 10% (NOM comercial) / 70%–100% (permiso)',
+      },
+    };
 
     const nombresFacturas = archivosFactura.map((f) => f.name).join(', ');
     const nombresCoos = archivosCoo.map((f) => f.name).join(', ');
@@ -488,6 +692,7 @@ Responde ÚNICAMENTE con JSON válido:
         estatus_validez: 'No adjunto',
         observaciones: '',
       },
+      riesgo_legal: riesgoLegalNormalizado,
       resumen: {
         total_partidas: partidasEnriquecidas.length,
         validados_tigie: validadosTigie,
