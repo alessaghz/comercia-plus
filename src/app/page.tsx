@@ -32,7 +32,9 @@ import {
   FileSearch,
   FileSpreadsheet,
   FolderOpen,
-  Trash2
+  Trash2,
+  Scale,
+  ShieldAlert
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import AuditorPedimento from '@/components/AuditorPedimento';
@@ -261,6 +263,29 @@ export default function Home() {
     if (limpio === 'medio') return 'text-amber-600';
     if (limpio === 'bajo') return 'text-rose-600';
     return 'text-slate-900';
+  };
+
+  const getEstilosSemaforo = (nivel?: string) => {
+    const limpio = String(nivel || '').toLowerCase();
+    if (limpio === 'rojo') {
+      return {
+        card: 'bg-rose-50/80 border-rose-200 border-t-4 border-t-rose-600',
+        badge: 'bg-rose-600 text-white',
+        label: 'Riesgo Alto',
+      };
+    }
+    if (limpio === 'amarillo') {
+      return {
+        card: 'bg-amber-50/80 border-amber-200 border-t-4 border-t-amber-500',
+        badge: 'bg-amber-500 text-white',
+        label: 'Por Validar',
+      };
+    }
+    return {
+      card: 'bg-emerald-50/60 border-emerald-200 border-t-4 border-t-emerald-600',
+      badge: 'bg-emerald-600 text-white',
+      label: 'Sin Riesgo',
+    };
   };
 
   const cargarHistorialYPerfil = async (token?: string) => {
@@ -1525,6 +1550,184 @@ export default function Home() {
                         </button>
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* SEMÁFORO PREVENTIVO DE RIESGO LEGAL (LEY ADUANERA) */}
+                {resultado.riesgo_legal && (
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 print:p-3 space-y-3 print:space-y-2">
+                    <div className="print-avoid-break flex flex-col sm:flex-row print:flex-row sm:items-center print:items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                          <Scale className="w-4 h-4 text-indigo-700" />
+                          Semáforo Preventivo de Riesgo Legal (Ley Aduanera)
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Validación previa al despacho de las 3 principales causales de multa y embargo precautorio.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 print:grid-cols-3 gap-3 print:gap-2">
+                      {/* 1. DATOS INEXACTOS */}
+                      {(() => {
+                        const item = resultado.riesgo_legal.datos_inexactos || {};
+                        const st = getEstilosSemaforo(item.nivel);
+                        const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                          ? item.puntos_preventivos
+                          : [];
+                        return (
+                          <div
+                            className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                                  1. Datos Inexactos
+                                  <span className="block text-[10px] font-semibold text-slate-500">
+                                    Anexo 19 RGCE
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                              {puntos.length > 0 ? (
+                                <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                                  {puntos.map((p, i) => (
+                                    <li key={i}>{p}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[11px] print:text-[10px] text-slate-700">
+                                  Datos técnicos suficientes para captura de pedimento sin riesgo aparente.
+                                </p>
+                              )}
+                            </div>
+                            <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                              <div className="text-[10px] font-bold text-slate-800">
+                                Multa ref.: {item.multa_referencial || 'Sin riesgo aparente'}
+                              </div>
+                              <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                                {item.fundamento || 'Art. 184 fr. III y 185 fr. II LA'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* 2. OMISIÓN DE IMPUESTOS Y CUOTAS COMPENSATORIAS */}
+                      {(() => {
+                        const item = resultado.riesgo_legal.omision_contribuciones_cc || {};
+                        const st = getEstilosSemaforo(item.nivel);
+                        const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                          ? item.puntos_preventivos
+                          : [];
+                        return (
+                          <div
+                            className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                                  2. Omisión de Impuestos y CC
+                                  <span className="block text-[10px] font-semibold text-slate-500">
+                                    IGI · IVA · Cuotas Comp.
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                              {item.aplica_cuota_compensatoria_posible && (
+                                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-200/90 text-amber-950 text-[10px] font-extrabold">
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>Validar Cuota Compensatoria</span>
+                                </div>
+                              )}
+                              {puntos.length > 0 ? (
+                                <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                                  {puntos.map((p, i) => (
+                                    <li key={i}>{p}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[11px] print:text-[10px] text-slate-700">
+                                  Sin alertas específicas de omisión arancelaria o cuotas compensatorias.
+                                </p>
+                              )}
+                            </div>
+                            <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                              <div className="text-[10px] font-bold text-slate-800">
+                                Multa ref.: {item.multa_referencial || '130% a 150% contrib. omitida'}
+                              </div>
+                              <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                                {item.fundamento || 'Art. 176 fr. I y 178 fr. I LA'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* 3. INCUMPLIMIENTO DE RRNAS / RIESGO PAMA */}
+                      {(() => {
+                        const item = resultado.riesgo_legal.incumplimiento_rrnas || {};
+                        const st = getEstilosSemaforo(item.nivel);
+                        const puntos: string[] = Array.isArray(item.puntos_preventivos)
+                          ? item.puntos_preventivos
+                          : [];
+                        return (
+                          <div
+                            className={`print-avoid-break rounded-xl border p-3.5 print:p-2.5 flex flex-col justify-between gap-2 ${st.card}`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="text-xs print:text-[11px] font-extrabold text-slate-900 leading-snug">
+                                  3. Incumplimiento de RRNAs
+                                  <span className="block text-[10px] font-semibold text-slate-500">
+                                    NOMs · Permisos · PAMA
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${st.badge}`}
+                                >
+                                  {st.label}
+                                </span>
+                              </div>
+                              {item.riesgo_pama && (
+                                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                                  <ShieldAlert className="w-3 h-3 shrink-0" />
+                                  <span>Alerta: Riesgo de PAMA (Art. 151 LA)</span>
+                                </div>
+                              )}
+                              {puntos.length > 0 ? (
+                                <ul className="list-disc list-inside text-[11px] print:text-[10px] text-slate-800 space-y-1">
+                                  {puntos.map((p, i) => (
+                                    <li key={i}>{p}</li>
+                                  ))}
+                                </ul>
+                              ) : (
+                                <p className="text-[11px] print:text-[10px] text-slate-700">
+                                  Sin permisos previos ni NOMs críticas precargadas para esta fracción.
+                                </p>
+                              )}
+                            </div>
+                            <div className="pt-2 border-t border-slate-200/80 space-y-0.5">
+                              <div className="text-[10px] font-bold text-slate-800">
+                                Multa ref.: {item.multa_referencial || '70% a 100% / 2%–10% NOM'}
+                              </div>
+                              <p className="text-[10px] print:text-[9px] text-slate-500 font-medium">
+                                {item.fundamento || 'Art. 176 fr. II, 178 fr. IV y 151 fr. II LA'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </div>
                 )}
 

@@ -21,6 +21,28 @@ const MODELOS = Array.from(
 
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Capítulos TIGIE con alta incidencia de Cuotas Compensatorias (ej. China / Asia)
+const CAPITULOS_CUOTA_COMPENSATORIA = new Set([
+  '52', '54', '55', '58', '60', '61', '62', '63', '64', // Textiles, confección y calzado
+  '69', '70', // Cerámica y vidrio
+  '72', '73', '76', // Acero, hierro y aluminio
+  '83', '87', '95', // Herrajes, bicicletas y juguetes
+]);
+
+type NivelRiesgo = 'Verde' | 'Amarillo' | 'Rojo';
+
+function normalizarNivel(valor: any): NivelRiesgo {
+  const txt = String(valor || '').toLowerCase();
+  if (txt.includes('rojo') || txt.includes('alto') || txt.includes('crit')) return 'Rojo';
+  if (txt.includes('amarill') || txt.includes('medi') || txt.includes('adv')) return 'Amarillo';
+  return 'Verde';
+}
+
+function elevarNivel(actual: NivelRiesgo, minimo: NivelRiesgo): NivelRiesgo {
+  const peso: Record<NivelRiesgo, number> = { Verde: 0, Amarillo: 1, Rojo: 2 };
+  return peso[minimo] > peso[actual] ? minimo : actual;
+}
+
 interface FilaTigie {
   seccion: string;
   capitulo: string;
@@ -577,7 +599,7 @@ Responde ÚNICAMENTE con JSON válido:
 
     const bloqueInstruccionCoo = tieneCoo
       ? `
-9. C.O.O. ADJUNTO: Evalúa tratado aplicable en México (T-MEC, TLCUEM, CPTPP, etc. o no preferencial), vigencia, criterio de origen, si "producto_cubierto" es true/false, "modo_simulador" ("tmec" | "otro_tlc" | "general") y "exenta_dta". Incluye "analisis_coo".`
+6. C.O.O. ADJUNTO: Evalúa tratado aplicable en México (T-MEC, TLCUEM, CPTPP, etc. o no preferencial), vigencia, criterio de origen, si "producto_cubierto" es true/false, "modo_simulador" ("tmec" | "otro_tlc" | "general") y "exenta_dta". Incluye "analisis_coo".`
       : '';
 
     const bloqueSchemaCoo = tieneCoo
@@ -609,7 +631,11 @@ REGLAS:
 1. Idioma en español técnico aduanero; conserva SKUs/modelos; reporta "idioma_detectado".
 2. Cita Reglas Generales (1-6) y Notas aplicables. Si faltan datos clave, pon "nivel_confianza": "Medio" o "Bajo" y detállalos en "alertas_riesgo".
 3. IVA ("16%" o "0%" según Art. 2-A LIVA). No pidas permisos fitosanitarios/SENASICA si el producto procesado/envasado está exento. Si IGI general es "Exento (0%)", no sugieras C.O.O. para rebajar IGI (salvo exención DTA T-MEC).
-4. Sé conciso y ejecutivo (máx. 2 líneas por campo).${bloqueInstruccionCoo}
+4. Incluye "riesgo_legal" preventivo (Verde | Amarillo | Rojo) evaluando:
+   - "datos_inexactos" (Anexo 19 / Art. 184-III LA): si faltan datos técnicos (composición, marca/modelo, uso, UMT) que causen error al capturar pedimento.
+   - "omision_contribuciones_cc" (Art. 176-I y 178-I LA): riesgo de cuotas compensatorias (ej. China/Asia en textil, calzado, acero, cerámica) o aplicación indebida de TLC/IGI.
+   - "incumplimiento_rrnas" (Art. 176-II, 178-IV y 151-II LA): NOMs comerciales (2%–10%) o permisos/COFEPRIS/SEMARNAT/padrones ("riesgo_pama": true, 70%–100%).
+5. Sé conciso y ejecutivo (máx. 2 líneas por campo).${bloqueInstruccionCoo}
 
 Responde ÚNICAMENTE con JSON válido:
 {
@@ -652,7 +678,23 @@ Responde ÚNICAMENTE con JSON válido:
     }
   ],
   "documentos_carpeta": ["", "", ""],
-  "alertas_riesgo": ""${bloqueSchemaCoo}
+  "alertas_riesgo": "",
+  "riesgo_legal": {
+    "datos_inexactos": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "puntos_preventivos": []
+    },
+    "omision_contribuciones_cc": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "aplica_cuota_compensatoria_posible": false,
+      "puntos_preventivos": []
+    },
+    "incumplimiento_rrnas": {
+      "nivel": "Verde | Amarillo | Rojo",
+      "riesgo_pama": false,
+      "puntos_preventivos": []
+    }
+  }${bloqueSchemaCoo}
 }
 `;
 
@@ -760,10 +802,135 @@ Responde ÚNICAMENTE con JSON válido:
       };
     }
 
+    // =========================================================================
+    // REFUERZO DETERMINÍSTICO DEL SEMÁFORO DE RIESGO LEGAL (0 TOKENS)
+    // =========================================================================
+    const rlRaw = resultado?.riesgo_legal || {};
+    const capituloFinal = String(resultado?.capitulo || '').replace(/\D/g, '').padStart(2, '0');
+    const confianzaLower = String(resultado?.nivel_confianza || '').toLowerCase();
+    const nomsLista: any[] = Array.isArray(resultado?.noms_aplicables) ? resultado.noms_aplicables : [];
+
+    // 1. Datos Inexactos (Anexo 19 RGCE / Art. 184-III y 185-II LA)
+    let nivelDatos = normalizarNivel(rlRaw?.datos_inexactos?.nivel);
+    const puntosDatos: string[] = Array.isArray(rlRaw?.datos_inexactos?.puntos_preventivos)
+      ? [...rlRaw.datos_inexactos.puntos_preventivos]
+      : [];
+
+    if (!registroOficial) {
+      nivelDatos = elevarNivel(nivelDatos, 'Rojo');
+      puntosDatos.unshift('Fracción no localizada en catálogo TIGIE 2026: validar antes de transmitir pedimento.');
+    } else if (confianzaLower.includes('bajo')) {
+      nivelDatos = elevarNivel(nivelDatos, 'Rojo');
+    } else if (datosFaltantes.length > 0 || confianzaLower.includes('medio')) {
+      nivelDatos = elevarNivel(nivelDatos, 'Amarillo');
+      if (datosFaltantes.length > 0) {
+        puntosDatos.push(`Confirmar datos técnicos clave: ${datosFaltantes.slice(0, 3).join(', ')}.`);
+      }
+    }
+
+    // 2. Omisión de Impuestos y Cuotas Compensatorias (Art. 176-I y 178-I LA)
+    let nivelOmision = normalizarNivel(rlRaw?.omision_contribuciones_cc?.nivel);
+    const puntosOmision: string[] = Array.isArray(rlRaw?.omision_contribuciones_cc?.puntos_preventivos)
+      ? [...rlRaw.omision_contribuciones_cc.puntos_preventivos]
+      : [];
+    let aplicaCC = Boolean(rlRaw?.omision_contribuciones_cc?.aplica_cuota_compensatoria_posible);
+
+    const esTmecValido =
+      analisisCooNormalizado?.modo_simulador === 'tmec' &&
+      analisisCooNormalizado?.producto_cubierto &&
+      String(analisisCooNormalizado?.estatus_validez || '').toLowerCase().includes('válid');
+
+    if (CAPITULOS_CUOTA_COMPENSATORIA.has(capituloFinal) && !esTmecValido) {
+      aplicaCC = true;
+      nivelOmision = elevarNivel(nivelOmision, 'Amarillo');
+      if (puntosOmision.length === 0) {
+        puntosOmision.push(
+          `Capítulo ${capituloFinal} con alta incidencia de Cuotas Compensatorias: verificar origen (especialmente China/Asia) antes de despachar.`
+        );
+      }
+    }
+
+    if (
+      analisisCooNormalizado &&
+      (!analisisCooNormalizado.producto_cubierto ||
+        String(analisisCooNormalizado.estatus_validez || '').toLowerCase().includes('inválid'))
+    ) {
+      nivelOmision = elevarNivel(nivelOmision, 'Rojo');
+      puntosOmision.unshift(
+        'El Certificado de Origen adjunto presenta observaciones o no cubre esta mercancía: no aplicar preferencia arancelaria sin corrección.'
+      );
+    }
+
+    // 3. Incumplimiento de RRNAs y NOMs (Art. 176-II, 178-IV y 151-II LA - PAMA)
+    let nivelRrnas = normalizarNivel(rlRaw?.incumplimiento_rrnas?.nivel);
+    const puntosRrnas: string[] = Array.isArray(rlRaw?.incumplimiento_rrnas?.puntos_preventivos)
+      ? [...rlRaw.incumplimiento_rrnas.puntos_preventivos]
+      : [];
+    let riesgoPama = Boolean(rlRaw?.incumplimiento_rrnas?.riesgo_pama);
+
+    if (nomsLista.length > 0) {
+      nivelRrnas = elevarNivel(nivelRrnas, 'Amarillo');
+      const regexPama = /cofepris|semarnat|sader|senasica|sedena|permiso\s*previo|aviso\s*autom|padr[oó]n|sanitar|zoosanitar|fitosanitar|cuota|cupo/i;
+      const hayRegulacionCritica = nomsLista.some((n) =>
+        regexPama.test(`${n?.norma || ''} ${n?.tipo || ''} ${n?.detalle || ''}`)
+      );
+
+      if (hayRegulacionCritica) {
+        riesgoPama = true;
+        nivelRrnas = elevarNivel(nivelRrnas, 'Rojo');
+      }
+
+      if (puntosRrnas.length === 0) {
+        const nombresNoms = nomsLista
+          .map((n) => n?.norma)
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(', ');
+        if (nombresNoms) {
+          puntosRrnas.push(`Acreditar cumplimiento o exención aplicable para: ${nombresNoms}.`);
+        }
+      }
+    }
+
+    const riesgoLegalNormalizado = {
+      datos_inexactos: {
+        nivel: nivelDatos,
+        puntos_preventivos: Array.from(new Set(puntosDatos)).slice(0, 3),
+        fundamento: 'Art. 184 fr. III, Art. 185 fr. II LA y Anexo 19 RGCE',
+        multa_referencial:
+          nivelDatos === 'Verde'
+            ? 'Sin riesgo aparente ($0)'
+            : '~$2,330 a $3,310 MXN por pedimento',
+      },
+      omision_contribuciones_cc: {
+        nivel: nivelOmision,
+        aplica_cuota_compensatoria_posible: aplicaCC,
+        puntos_preventivos: Array.from(new Set(puntosOmision)).slice(0, 3),
+        fundamento: 'Art. 176 fr. I y Art. 178 fr. I LA',
+        multa_referencial:
+          nivelOmision === 'Verde'
+            ? 'Sin indicios de omisión'
+            : '130% a 150% de contribuciones omitidas',
+      },
+      incumplimiento_rrnas: {
+        nivel: nivelRrnas,
+        riesgo_pama: riesgoPama,
+        puntos_preventivos: Array.from(new Set(puntosRrnas)).slice(0, 3),
+        fundamento: 'Art. 176 fr. II, Art. 178 fr. IV y Art. 151 fr. II LA',
+        multa_referencial:
+          nivelRrnas === 'Verde'
+            ? 'Sin RRNAs críticas detectadas'
+            : riesgoPama
+              ? '70% a 100% valor comercial + PAMA'
+              : '2% a 10% (NOM comercial) / 70%–100% (permiso)',
+      },
+    };
+
     const payloadCompleto: any = {
       ...resultado,
       idioma_detectado: idiomaDetectado,
       analisis_coo: analisisCooNormalizado,
+      riesgo_legal: riesgoLegalNormalizado,
       identificacion: resultado.identificacion,
       sustento: resultado.sustento,
       desglose_ligie: resultado.desglose_ligie,
